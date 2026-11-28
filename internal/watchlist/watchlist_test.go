@@ -64,10 +64,10 @@ func TestWatchlistMeasuresBothCostsQuantityAndLabels(t *testing.T) {
 func TestTopMoverBadgesTrackExactTiedExtremesAndUpdates(t *testing.T) {
 	m := NewModel(Config{Styles: watchlistStyles()})
 	m.Update(SetAssetsMsg{
-		{Symbol: "UP1", QuotePrice: c.QuotePrice{ChangePercent: 2}},
-		{Symbol: "UP2", QuotePrice: c.QuotePrice{ChangePercent: 2}},
-		{Symbol: "DOWN", QuotePrice: c.QuotePrice{ChangePercent: -3}},
-		{Symbol: "FLAT", QuotePrice: c.QuotePrice{ChangePercent: .05}},
+		{Symbol: "UP1", QuotePrice: c.QuotePrice{Change: 2, ChangePercent: 2}},
+		{Symbol: "UP2", QuotePrice: c.QuotePrice{Change: 2, ChangePercent: 2}},
+		{Symbol: "DOWN", QuotePrice: c.QuotePrice{Change: -3, ChangePercent: -3}},
+		{Symbol: "FLAT", QuotePrice: c.QuotePrice{Change: .05, ChangePercent: .05}},
 	})
 	for _, symbol := range []string{"UP1", "UP2"} {
 		if !strings.Contains(m.rowsBySymbol[symbol].View(), "▲ top") {
@@ -77,9 +77,23 @@ func TestTopMoverBadgesTrackExactTiedExtremesAndUpdates(t *testing.T) {
 	if !strings.Contains(m.rowsBySymbol["DOWN"].View(), "▼ top") {
 		t.Fatal("down leader missing badge")
 	}
-	m.Update(UpdateAssetsMsg{{Symbol: "DOWN", QuotePrice: c.QuotePrice{ChangePercent: -.05}}})
+	m.Update(UpdateAssetsMsg{{Symbol: "DOWN", QuotePrice: c.QuotePrice{Change: -.05, ChangePercent: -.05}}})
 	if strings.Contains(m.rowsBySymbol["DOWN"].View(), "▼ top") {
 		t.Fatal("stale down badge retained")
+	}
+}
+
+func TestBadgeDirectionMatchesDisplayedQuoteColorWhenFieldsDisagree(t *testing.T) {
+	m := NewModel(Config{Styles: watchlistStyles()})
+	m.Update(SetAssetsMsg{
+		{Symbol: "ADX", QuotePrice: c.QuotePrice{Change: -1, ChangePercent: -2}},
+		{Symbol: "SPMO", QuotePrice: c.QuotePrice{Change: 1, ChangePercent: -5}},
+	})
+	if !strings.Contains(m.rowsBySymbol["ADX"].View(), "▼ top") {
+		t.Fatal("red decliner missing drop badge")
+	}
+	if !strings.Contains(m.rowsBySymbol["SPMO"].View(), "▲ top") {
+		t.Fatal("green row ranked as a drop")
 	}
 }
 
