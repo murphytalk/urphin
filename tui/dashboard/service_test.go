@@ -169,11 +169,11 @@ func TestSnapshotShowsNativeCurrencyTotalsAndGroupedValues(t *testing.T) {
 	if err := pages.ExecuteTemplate(w, "panel", v); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"9,876.54", "12,345.67", "&#43;12,345.67", "-9,876.54", "53.2%", "46.8%",
-		`<p class="summary-value negative">-9,876.54 <span>EUR</span></p>`,
-		`<p class="card-label">Total profit / loss</p>`,
-		`<p class="card-note">Complete cost basis unavailable</p>`,
-		`aria-label="Net exposure in base currency"><span><b>USD</b> &#43;1,492.48</span>`,
+	for _, want := range []string{"9,876.54", "12,345.67", "-9,876.54", "53.2%", "46.8%",
+		`text-dashboard-red`,
+		`Total profit / loss`,
+		`Complete cost basis unavailable`,
+		`aria-label="Net exposure in base currency"><span><b class="font-semibold text-[#8092a7]">USD</b> 1,492.48`,
 	} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("rendered panel missing %q", want)
@@ -415,7 +415,7 @@ func TestServiceStartSSEAndShutdown(t *testing.T) {
 	}
 	asset, readErr := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if readErr != nil || resp.StatusCode != 200 || !strings.Contains(string(asset), ".charts") {
+	if readErr != nil || resp.StatusCode != 200 || !strings.Contains(string(asset), ".grid{display:grid}") {
 		t.Fatalf("embedded asset status=%d error=%v", resp.StatusCode, readErr)
 	}
 	req, _ := http.NewRequestWithContext(ctx, "GET", url+"/events?scope=__all", nil)

@@ -1,5 +1,6 @@
 # Binaries and build artifacts
 /build/
+/tui/dashboard/build/dashboard.css
 /bin/
 /dist/
 *.exe
