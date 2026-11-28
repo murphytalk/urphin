@@ -52,7 +52,13 @@ func TestTanhUsesDocumentedScale(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	zero := 0.0
-	for _, cfg := range []Config{{CapPercent: &zero}, {Curve: "bad"}, {CapPercent: func() *float64 { x := math.NaN(); return &x }()}} {
+	for _, cfg := range []Config{
+		{CapPercent: &zero}, {Curve: "bad"},
+		{CapPercent: func() *float64 { x := math.NaN(); return &x }()},
+		{CapPercent: func() *float64 { x := math.Inf(1); return &x }()},
+		{CapPercent: func() *float64 { x := -5.0; return &x }()},
+		{CapPercent: func() *float64 { x := DeadZone; return &x }()},
+	} {
 		if _, err := New(cfg); err == nil {
 			t.Fatalf("accepted invalid config: %+v", cfg)
 		}
