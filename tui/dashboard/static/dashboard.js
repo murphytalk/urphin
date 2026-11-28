@@ -33,11 +33,7 @@
   }
 
   function sectorColor(sector) {
-    if (!sector.available) return '#344153';
-    const intensity = Math.min(1, Math.abs(sector.change) / 8);
-    if (sector.change > 0) return d3.interpolateRgb('#1d393b', '#248f78')(intensity);
-    if (sector.change < 0) return d3.interpolateRgb('#432a35', '#c35c69')(intensity);
-    return '#354354';
+    return sector.color || '#344153';
   }
 
   function drawSectors(data) {
@@ -66,11 +62,11 @@
       const group = d3.select(this);
       const maxChars = Math.max(8, Math.floor((item.x1 - item.x0 - 18) / 7));
       const name = item.data.name.length > maxChars ? `${item.data.name.slice(0, maxChars - 1)}…` : item.data.name;
-      group.append('text').attr('class', 'sector-label').attr('x', 12).attr('y', 24).text(name);
+      group.append('text').attr('class', 'sector-label').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 24).text(name);
       const details = item.data.available
         ? `${item.data.change > 0 ? '+' : ''}${item.data.change.toFixed(2)}%  ·  ${formatPercent(item.data.exposure)}`
         : `Unavailable  ·  ${formatPercent(item.data.exposure)}`;
-      group.append('text').attr('class', 'sector-subtitle').attr('x', 12).attr('y', 43).text(details);
+      group.append('text').attr('class', 'sector-subtitle').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 43).text(details);
     });
   }
 

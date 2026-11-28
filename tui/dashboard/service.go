@@ -21,9 +21,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lucasb-eyer/go-colorful"
 	"github.com/murphytalk/urphin/data/backend"
 	internalutil "github.com/murphytalk/urphin/internal/util"
 	"github.com/murphytalk/urphin/shared/fin"
+	"github.com/murphytalk/urphin/shared/marketmove"
 	"github.com/murphytalk/urphin/shared/portfolio"
 )
 
@@ -42,17 +44,22 @@ type Service struct {
 	lastErr   error
 	portfolio portfolioSource
 	base      string
+	market    marketmove.Resolver
 	ctx       context.Context
 	cancel    context.CancelFunc
 }
 
-func New(parent context.Context, source portfolioSource, base string) *Service {
+func New(parent context.Context, source portfolioSource, base string, resolvers ...marketmove.Resolver) *Service {
 	ctx, cancel := context.WithCancel(parent)
 	base = strings.ToUpper(strings.TrimSpace(base))
 	if base == "" {
 		base = "USD"
 	}
-	return &Service{portfolio: source, base: base, ctx: ctx, cancel: cancel}
+	market := marketmove.Default()
+	if len(resolvers) > 0 {
+		market = resolvers[0]
+	}
+	return &Service{portfolio: source, base: base, market: market, ctx: ctx, cancel: cancel}
 }
 
 func (s *Service) Start(parent context.Context, port int) (string, bool, error) {
@@ -157,13 +164,32 @@ type view struct {
 	Base           string
 	Scope          string
 	ScopeLabel     string
-	Sectors        []fin.DashboardSector
+	Sectors        []dashboardSector
+	PerformanceKey []performanceKey
+	ScaleLabel     string
 	Partial        bool
 	ChartJSON      template.JS
 	Status         string
 	WatchlistError string
 	StreamURL      string
 	RefreshError   string
+}
+
+type performanceKey struct{ Label, Color string }
+
+type dashboardSector struct {
+	fin.DashboardSector
+	Color     string `json:"color"`
+	TextColor string `json:"text_color"`
+}
+
+func luminance(hex string) float64 {
+	c, err := colorful.Hex(hex)
+	if err != nil {
+		return 0
+	}
+	_, y, _ := c.Xyz()
+	return y
 }
 
 const allScope = "__all"
@@ -209,8 +235,24 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 	}
 	rates := snapshot.FXRates()
 	result := fin.CalculateDashboardValues(items, s.base, rates)
+	sectors := make([]dashboardSector, 0, len(result.Sectors))
+	for _, sector := range result.Sectors {
+		percent := math.NaN()
+		if sector.DailyChangeAvailable {
+			percent = sector.DailyChange
+		}
+		fill := s.market.Color(percent, "#263342")
+		textColor := "#ffffff"
+		if luminance(fill) > 0.179 {
+			textColor = "#000000"
+		}
+		sectors = append(sectors, dashboardSector{DashboardSector: sector, Color: fill, TextColor: textColor})
+	}
+	neutral := s.market.Color(math.NaN(), "#263342")
+	key := []performanceKey{{"Down", s.market.Color(-s.market.CapPercent(), "#263342")}, {"Flat", neutral}, {"Up", s.market.Color(s.market.CapPercent(), "#263342")}, {"Unavailable", neutral}}
 	v := view{Lists: snapshot.Lists, Rows: result.Rows, Base: s.base, GrossBase: result.GrossBase,
-		Scope: scope, ScopeLabel: label, Sectors: result.Sectors, Partial: result.Partial,
+		Scope: scope, ScopeLabel: label, Sectors: sectors, PerformanceKey: key,
+		ScaleLabel: fmt.Sprintf("Scale ±%.2f%% · %s · neutral ≤ %.2f%%", s.market.CapPercent(), s.market.Curve(), marketmove.DeadZone), Partial: result.Partial,
 		StreamURL: "/events?" + url.Values{"scope": {scope}}.Encode()}
 	if snapshot.Status != nil {
 		v.Status = snapshot.Status.Error()
@@ -239,9 +281,9 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 		}
 	}
 	v.NativeGross, v.NativeNet = currencyAmounts(nativeGross), currencyAmounts(nativeNet)
-	chartSectors := make([]map[string]any, 0, len(result.Sectors))
-	for _, sector := range result.Sectors {
-		chartSectors = append(chartSectors, map[string]any{"name": sector.Name, "exposure": sector.Exposure, "change": sector.DailyChange, "available": sector.DailyChangeAvailable})
+	chartSectors := make([]map[string]any, 0, len(sectors))
+	for _, sector := range sectors {
+		chartSectors = append(chartSectors, map[string]any{"name": sector.Name, "exposure": sector.Exposure, "change": sector.DailyChange, "available": sector.DailyChangeAvailable, "color": sector.Color, "text_color": sector.TextColor})
 	}
 	names := make([]string, 0, len(snapshot.Lists))
 	for _, list := range snapshot.Lists {

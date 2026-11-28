@@ -35,6 +35,13 @@ async function counts(context) {
   return (await context.request.get(`${origin}/test/counts`)).json();
 }
 
+async function tileFill(page, name) {
+  return page.locator('#sector-chart').evaluate((node, sector) => {
+    const group = [...node.querySelectorAll('g')].find(item => item.querySelector('.sector-label')?.textContent === sector);
+    return group?.querySelector('rect')?.getAttribute('fill');
+  }, name);
+}
+
 async function action(context, name) {
   const response = await context.request.post(`${origin}/test/${name}`);
   assert.equal(response.status(), 204);
@@ -52,6 +59,14 @@ async function run() {
     assert.equal(await first.evaluate(() => typeof window.htmx), 'object');
     assert.ok(await first.locator('#holdings-chart path').count());
     await expectRows(first, ['LONG', 'SHORT', 'BOND', 'UNPRICED']);
+    const technologyBeforeExtreme = await tileFill(first, 'Technology');
+    const energyBeforeExtreme = await tileFill(first, 'Energy');
+    await action(context, 'extreme');
+    await first.waitForFunction(({ technology, energy }) => {
+      const groups = [...document.querySelectorAll('#sector-chart g')];
+      const tile = name => groups.find(group => group.textContent.includes(name))?.querySelector('rect')?.getAttribute('fill');
+      return tile('Energy') !== energy && tile('Technology') === technology;
+    }, { technology: technologyBeforeExtreme, energy: energyBeforeExtreme }, options);
     assert.deepEqual(await counts(context), { refreshes: 2, streams: 2 });
 
     await first.selectOption('#scope', 'list:ALL');
@@ -97,8 +112,13 @@ async function run() {
 
     await first.locator('#scope').focus();
     await first.locator('#scope option').first().evaluate(option => { window.originalOption = option; });
+    const technologyBeforeMove = await tileFill(first, 'Real Estate');
     await action(context, 'quote');
-    await first.locator('.positions-panel').getByText('+26.00').first().waitFor(options);
+    await first.waitForFunction(previous => {
+      const group = [...document.querySelectorAll('#sector-chart g')].find(item => item.textContent.includes('Real Estate'));
+      return group?.querySelector('rect')?.getAttribute('fill') !== previous;
+    }, technologyBeforeMove, options);
+    await first.locator('.positions-panel').getByText('+206.00').first().waitFor(options);
     assert.equal(await first.locator('#scope option').first().evaluate(option => option === window.originalOption), true);
     assert.equal(await first.locator('#scope').evaluate(select => select === document.activeElement), true);
 

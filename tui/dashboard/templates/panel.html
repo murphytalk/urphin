@@ -51,9 +51,9 @@
   <section class="panel-card sector-panel">
     <div class="panel-heading"><div><p class="section-kicker">PERFORMANCE</p><h2>Sector map</h2></div><span class="panel-meta">Daily change</span></div>
     <svg id="sector-chart" role="img" aria-label="Sector daily performance treemap"></svg>
-    <div class="performance-key" aria-label="Performance colors"><span><i class="sector-swatch is-negative"></i>Down</span><span><i class="sector-swatch is-neutral"></i>Flat</span><span><i class="sector-swatch is-positive"></i>Up</span><span><i class="sector-swatch is-unavailable"></i>Unavailable</span></div>
+    <div class="performance-key" aria-label="Performance colors">{{range .PerformanceKey}}<span><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Label}}</span>{{end}}<span>{{.ScaleLabel}}</span></div>
     <div class="sector-legend" aria-label="Sector values">
-      {{range .Sectors}}<div class="sector-row"><span class="sector-name"><i class="sector-swatch {{if .DailyChangeAvailable}}{{if gt .DailyChange 0.0}}is-positive{{else if lt .DailyChange 0.0}}is-negative{{else}}is-neutral{{end}}{{else}}is-unavailable{{end}}"></i>{{.Name}}</span><strong class="{{if .DailyChangeAvailable}}{{if gt .DailyChange 0.0}}positive{{else if lt .DailyChange 0.0}}negative{{else}}neutral{{end}}{{else}}muted{{end}}">{{if .DailyChangeAvailable}}{{printf "%+.2f%%" .DailyChange}}{{else}}Unavailable{{end}}</strong><span>{{percent .Exposure}}</span></div>{{end}}
+      {{range .Sectors}}<div class="sector-row"><span class="sector-name"><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Name}}</span><strong style="color: {{.Color}}">{{if .DailyChangeAvailable}}{{printf "%+.2f%%" .DailyChange}}{{else}}Unavailable{{end}}</strong><span>{{percent .Exposure}}</span></div>{{end}}
     </div>
     <p class="chart-note">Tile area shows gross exposure. Daily change uses current quantities and FX.</p>
   </section>
