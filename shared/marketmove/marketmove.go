@@ -11,6 +11,8 @@ import (
 
 const DeadZone = 0.05
 
+const moveNeutralValue = 136.0 / 255.0
+
 //go:embed themes/default.yaml
 var paletteFiles embed.FS
 
@@ -120,8 +122,7 @@ func (r Resolver) Color(percent float64, neutral string) string {
 		return base.Hex()
 	}
 	h, saturation, value := endpoint.Hsv()
-	_, _, baseValue := base.Hsv()
-	return colorful.Hsv(h, saturation*x, baseValue+(value-baseValue)*x).Hex()
+	return colorful.Hsv(h, saturation*x, moveNeutralValue+(value-moveNeutralValue)*x).Hex()
 }
 
 func intensity(percent, cap float64, curve string) float64 {

@@ -90,7 +90,9 @@ direction. Known amounts with unavailable percentages use neutral color. TUI
 neutral foreground adapts to the terminal background; if the terminal does not
 reply, Urphin uses medium gray. `NO_COLOR` removes color while retaining signed
 text, arrows, badges, and underlining. Dashboard colors use its fixed dark
-background and do not follow terminal replies.
+background and do not follow terminal replies. For every non-neutral percentage,
+TUI and dashboard use identical color values; only flat and unavailable neutral
+colors depend on the renderer context.
 
 The square-root curve makes small moves more vivid. Tanh reaches the endpoint
 at the cap; values above the cap share that endpoint. Long-term P&L can therefore
