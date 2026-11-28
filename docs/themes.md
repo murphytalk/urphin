@@ -66,12 +66,37 @@ Missing required roles use the embedded Mocha value and are logged. Invalid colo
 name the source and role; a requested theme that cannot load falls back to Mocha,
 so the TUI still starts. The loader rejects unknown keys to catch misspellings.
 
-Gain/loss colors follow the amount direction. `app.price-colors: red-up` swaps the
-gain and loss roles, including dim endpoints and flashes; the default is
-`green-up`. Small nonzero percentage changes start at the role color and the
-existing HSV gradient reaches the dim endpoint at 10%. Zero uses muted and has no
-arrow. If dim roles are omitted, Urphin blends the role halfway toward `muted` in
-HSV. ANSI colors do not interpolate.
+UI gain/loss colors follow amount direction. `app.price-colors: red-up` swaps UI
+gain and loss roles, including UI flashes; default is `green-up`. Legacy UI price
+gradients use the selected theme roles and reach their dim endpoint at 10%.
+
+Market move colors use a separate embedded green-up/red-down palette. `red-up`
+does not affect market moves. Their fixed percentage scale is shared by the TUI
+and dashboard, independent of watchlist membership and daily extremes. Configure:
+
+```yaml
+app:
+  market-move-cap-percent: 5 # default; positive percentage points
+  market-move-curve: tanh     # linear, sqrt, or tanh; default tanh
+```
+
+Intensity is `min(abs(change) / cap, 1)`, transformed by the selected curve:
+linear uses `x`, sqrt uses `sqrt(x)`, and tanh uses `tanh(3x)/tanh(3)`. Values
+at or below 0.05% use neutral color; larger values saturate at the configured
+cap. The dead zone affects color only: signed values and arrows remain visible.
+The watchlist marks positive and negative daily leaders with `▲ top` and `▼ top`.
+Transient quote flashes still use full market endpoints to show latest-tick
+direction. Known amounts with unavailable percentages use neutral color. TUI
+neutral foreground adapts to the terminal background; if the terminal does not
+reply, Urphin uses medium gray. `NO_COLOR` removes color while retaining signed
+text, arrows, badges, and underlining. Dashboard colors use its fixed dark
+background and do not follow terminal replies.
+
+The square-root curve makes small moves more vivid. Tanh reaches the endpoint
+at the cap; values above the cap share that endpoint. Long-term P&L can therefore
+saturate. Terminal color quantization can make nearby values look identical.
+Badges depend on current watchlist membership; they do not change move colors.
+Flashes are the deliberate full-endpoint exception.
 
 ## Lookup order
 
@@ -82,7 +107,8 @@ ending in `.yaml`/`.yml`, loads as a file path directly. Relative explicit paths
 are relative to the current working directory. With no selector, Urphin uses
 `catppuccin-mocha` from embedded `default.yaml`.
 
-All role colors come from the selected theme. `app.price-colors` only controls gain/loss direction.
+UI role colors come from the selected theme. `app.price-colors` only controls UI
+gain/loss direction. Market moves always use green for up and red for down.
 
 `NO_COLOR` disables color whenever it is nonempty. Direction arrows, bold and
 underlining remain. The root view, heading, footer, watchlist, summary and viewport
