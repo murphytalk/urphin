@@ -135,7 +135,22 @@ func (s *Service) Refresh(ctx context.Context) error {
 //go:embed templates/*.html static/*
 var assets embed.FS
 
+type amountParts struct{ Major, Decimal string }
+
+func formatAmountParts(value float64, signed bool) amountParts {
+	formatted := internalutil.ConvertFloatToStringWithThousandsSeparator(value, false)
+	if signed && value >= 0 {
+		formatted = "+" + formatted
+	}
+	major, decimal, ok := strings.Cut(formatted, ".")
+	if !ok {
+		return amountParts{Major: formatted}
+	}
+	return amountParts{Major: major, Decimal: "." + decimal}
+}
+
 var pages = template.Must(template.New("pages").Funcs(template.FuncMap{
+	"amount": formatAmountParts,
 	"money": func(value float64) string {
 		return internalutil.ConvertFloatToStringWithThousandsSeparator(value, false)
 	},
@@ -158,27 +173,30 @@ type currencyAmount struct {
 }
 
 type view struct {
-	Lists          []databackend.Watchlist
-	Rows           []fin.DashboardValue
-	GrossBase      float64
-	NetBase        float64
-	NativeGross    []currencyAmount
-	NativeNet      []currencyAmount
-	ValuedCount    int
-	UnvaluedCount  int
-	Base           string
-	Scope          string
-	ScopeLabel     string
-	Sectors        []dashboardSector
-	Tickers        []dashboardTicker
-	PerformanceKey []performanceKey
-	ScaleLabel     string
-	Partial        bool
-	ChartJSON      template.JS
-	Status         string
-	WatchlistError string
-	StreamURL      string
-	RefreshError   string
+	Lists           []databackend.Watchlist
+	Rows            []fin.DashboardValue
+	GrossBase       float64
+	NetBase         float64
+	NativeNet       []currencyAmount
+	NativeProfit    []currencyAmount
+	TotalProfit     float64
+	ProfitPercent   float64
+	ProfitAvailable bool
+	ValuedCount     int
+	UnvaluedCount   int
+	Base            string
+	Scope           string
+	ScopeLabel      string
+	Sectors         []dashboardSector
+	Tickers         []dashboardTicker
+	PerformanceKey  []performanceKey
+	ScaleLabel      string
+	Partial         bool
+	ChartJSON       template.JS
+	Status          string
+	WatchlistError  string
+	StreamURL       string
+	RefreshError    string
 }
 
 type performanceKey struct{ Label, Color string }
@@ -189,8 +207,10 @@ type dashboardSector struct {
 }
 
 type dashboardTicker struct {
-	Symbol, DailyLabel, CostLabel, Color, CostColor string
-	Exposure                                        float64
+	Symbol, DailyLabel, Color, CostColor string
+	Exposure                             float64
+	CostChangeAvailable                  bool
+	MarketValues, ProfitValues           []fin.DashboardCurrencyValue
 }
 
 func luminance(hex string) float64 {
@@ -270,6 +290,7 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 	neutral := s.market.ColorDaily(math.NaN(), "#263342")
 	key := []performanceKey{{"Down", s.market.ColorDaily(-s.market.DailyCapPercent(), "#263342")}, {"Flat", neutral}, {"Up", s.market.ColorDaily(s.market.DailyCapPercent(), "#263342")}, {"Unavailable", neutral}}
 	v := view{Lists: snapshot.Lists, Rows: result.Rows, Base: s.base, GrossBase: result.GrossBase,
+		TotalProfit: result.CostChange, ProfitPercent: result.CostReturn, ProfitAvailable: result.CostChangeAvailable,
 		Scope: scope, ScopeLabel: label, Sectors: sectors, PerformanceKey: key,
 		ScaleLabel: fmt.Sprintf("Daily scale ±%.2f%% · %s · neutral ≤ %.2f%%", s.market.DailyCapPercent(), s.market.Curve(), marketmove.DeadZone), Partial: result.Partial,
 		StreamURL: "/events?" + url.Values{"scope": {scope}}.Encode()}
@@ -282,12 +303,11 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 	if len(result.Rows) == 0 && scope != allScope && v.Status == "" {
 		v.Status = "No open holdings in this watchlist"
 	}
-	nativeGross, nativeNet := map[string]float64{}, map[string]float64{}
+	nativeNet := map[string]float64{}
 	chartRows := make([]map[string]any, 0, len(result.Rows))
 	tickers := make([]dashboardTicker, 0, len(result.Rows))
 	for _, row := range result.Rows {
 		if row.NativeAvailable {
-			nativeGross[row.Currency] += math.Abs(row.Native)
 			nativeNet[row.Currency] += row.Native
 		}
 		if row.BaseAvailable {
@@ -299,10 +319,12 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 					dailyChange = row.DayChange / row.DayBasis * 100
 					dailyColorChange = dailyChange
 				}
-				costChange, costReturn := 0.0, math.NaN()
+				costReturn := math.NaN()
+				marketValues := []fin.DashboardCurrencyValue{{Currency: row.Currency, Amount: row.Native}}
+				var profitValues []fin.DashboardCurrencyValue
 				if row.CostChangeAvailable {
-					costChange = row.CostChange
 					costReturn = row.CostReturn
+					profitValues = []fin.DashboardCurrencyValue{{Currency: row.Currency, Amount: row.CostChangeNative}}
 				}
 				color := s.market.ColorDaily(dailyColorChange, "#263342")
 				costColor := s.market.ColorDaily(costReturn, "#263342")
@@ -315,33 +337,33 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 				}
 				dailyLabel := "Unavailable"
 				if row.DayChangeAvailable {
-					dailyLabel = fmt.Sprintf("%+.2f%%", dailyChange)
+					dailyLabel = fmt.Sprintf("%.2f%%", dailyChange)
 				}
-				costLabel := "Unavailable"
-				if row.CostChangeAvailable {
-					costLabel = internalutil.ConvertFloatToStringWithThousandsSeparator(costChange, false) + " " + s.base
-					if costChange > 0 {
-						costLabel = "+" + costLabel
-					}
-				}
-				tickers = append(tickers, dashboardTicker{Symbol: row.Symbol, Exposure: row.Exposure, DailyLabel: dailyLabel, CostLabel: costLabel, Color: color, CostColor: costColor})
-				chartRows = append(chartRows, map[string]any{"symbol": row.Symbol, "base": row.Base, "exposure": row.Exposure, "change": dailyChange, "available": row.DayChangeAvailable, "color": color, "text_color": textColor, "cost_change": costChange, "cost_available": row.CostChangeAvailable, "cost_color": costColor, "cost_text_color": costTextColor})
+				tickers = append(tickers, dashboardTicker{Symbol: row.Symbol, Exposure: row.Exposure, DailyLabel: dailyLabel, Color: color, CostColor: costColor, CostChangeAvailable: row.CostChangeAvailable, MarketValues: marketValues, ProfitValues: profitValues})
+				chartRows = append(chartRows, map[string]any{"symbol": row.Symbol, "currency": row.Currency, "base": row.Base, "exposure": row.Exposure, "change": dailyChange, "available": row.DayChangeAvailable, "color": color, "text_color": textColor, "market_values": marketValues, "profit_values": profitValues, "cost_available": row.CostChangeAvailable, "cost_color": costColor, "cost_text_color": costTextColor})
 			}
 		} else {
 			v.UnvaluedCount++
 		}
 	}
 	v.Tickers = tickers
-	v.NativeGross, v.NativeNet = currencyAmounts(nativeGross), currencyAmounts(nativeNet)
+	v.NativeNet = currencyAmounts(nativeNet)
+	if result.CostChangeAvailable {
+		nativeProfit := make(map[string]float64)
+		for _, row := range result.Rows {
+			nativeProfit[row.Currency] += row.CostChangeNative
+		}
+		v.NativeProfit = currencyAmounts(nativeProfit)
+	}
 	chartSectors := make([]map[string]any, 0, len(sectors))
 	for _, sector := range sectors {
-		chartSectors = append(chartSectors, map[string]any{"name": sector.Name, "exposure": sector.Exposure, "change": sector.DailyChange, "available": sector.DailyChangeAvailable, "color": sector.Color, "text_color": sector.TextColor, "cost_change": sector.CostChange, "cost_return": sector.CostReturn, "cost_available": sector.CostChangeAvailable, "cost_color": sector.CostColor, "cost_text_color": sector.CostTextColor})
+		chartSectors = append(chartSectors, map[string]any{"name": sector.Name, "exposure": sector.Exposure, "change": sector.DailyChange, "available": sector.DailyChangeAvailable, "color": sector.Color, "text_color": sector.TextColor, "market_values": sector.MarketValues, "profit_values": sector.ProfitValues, "cost_return": sector.CostReturn, "cost_available": sector.CostChangeAvailable, "cost_color": sector.CostColor, "cost_text_color": sector.CostTextColor})
 	}
 	names := make([]string, 0, len(snapshot.Lists))
 	for _, list := range snapshot.Lists {
 		names = append(names, list.Name)
 	}
-	encoded, _ := json.Marshal(map[string]any{"rows": chartRows, "sectors": chartSectors, "gross": v.GrossBase, "base": s.base,
+	encoded, _ := json.Marshal(map[string]any{"rows": chartRows, "sectors": chartSectors, "profit_percent": v.ProfitPercent, "profit_available": v.ProfitAvailable, "base": s.base,
 		"lists": names, "scope": scope, "stream": v.StreamURL})
 	v.ChartJSON = template.JS(encoded)
 	return v, true

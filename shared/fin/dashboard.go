@@ -19,15 +19,16 @@ type DashboardHolding struct {
 }
 
 type DashboardValue struct {
-	Symbol, Currency, Sector          string
-	Shares, Price                     float64
-	Native, Base, Exposure            float64
-	DayChange, DayBasis               float64
-	CostChange, CostBasis, CostReturn float64
-	Status                            string
-	NativeAvailable                   bool
-	BaseAvailable, DayChangeAvailable bool
-	CostChangeAvailable               bool
+	Symbol, Currency, Sector              string
+	Shares, Price                         float64
+	Native, Base, Exposure                float64
+	DayChange, DayBasis, DayChangePercent float64
+	CostChange, CostBasis, CostReturn     float64
+	CostChangeNative                      float64
+	Status                                string
+	NativeAvailable                       bool
+	BaseAvailable, DayChangeAvailable     bool
+	CostChangeAvailable                   bool
 }
 
 type DashboardSector struct {
@@ -35,13 +36,21 @@ type DashboardSector struct {
 	Exposure, DailyChange                     float64
 	CostChange, CostReturn                    float64
 	DailyChangeAvailable, CostChangeAvailable bool
+	MarketValues, ProfitValues                []DashboardCurrencyValue
+}
+
+type DashboardCurrencyValue struct {
+	Currency string  `json:"currency"`
+	Amount   float64 `json:"amount"`
 }
 
 type Dashboard struct {
-	Rows      []DashboardValue
-	Sectors   []DashboardSector
-	GrossBase float64
-	Partial   bool
+	Rows                   []DashboardValue
+	Sectors                []DashboardSector
+	GrossBase              float64
+	CostChange, CostReturn float64
+	CostChangeAvailable    bool
+	Partial                bool
 }
 
 // CalculateDashboardValues applies FX after native valuation and weights only comparable rows.
@@ -58,6 +67,8 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 	costSectorNumerators := make(map[string]float64)
 	costSectorDenominators := make(map[string]float64)
 	costSectorUnavailable := make(map[string]bool)
+	sectorMarketValues := make(map[string]map[string]float64)
+	sectorProfitValues := make(map[string]map[string]float64)
 	allocations := make([]map[string]float64, 0, len(holdings))
 	for _, h := range holdings {
 		if h.Shares == 0 && h.UnavailableReason == "" {
@@ -111,12 +122,19 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			row.DayChange = h.Shares * (h.Price - h.PreviousClose) * rate
 			row.DayBasis = math.Abs(h.Shares * h.PreviousClose * rate)
 			row.DayChangeAvailable = finiteDashboard(row.DayChange) && finiteDashboard(row.DayBasis) && row.DayBasis > 0
+			if row.DayChangeAvailable {
+				row.DayChangePercent = row.DayChange / row.DayBasis * 100
+				row.DayChangeAvailable = finiteDashboard(row.DayChangePercent)
+			}
 		}
 		row.CostChangeAvailable = finiteDashboard(h.AvgCost) && h.AvgCost > 0
 		if row.CostChangeAvailable {
-			row.CostBasis = h.Shares * h.AvgCost * rate
-			row.CostChange = row.Base - row.CostBasis
-			row.CostChangeAvailable = finiteDashboard(row.CostBasis) && row.CostBasis > 0 && finiteDashboard(row.CostChange)
+			costBasisNative := h.Shares * h.AvgCost
+			costBasisBase := costBasisNative * rate
+			row.CostChangeNative = row.Native - costBasisNative
+			row.CostBasis = math.Abs(costBasisBase)
+			row.CostChange = row.Base - costBasisBase
+			row.CostChangeAvailable = finiteDashboard(costBasisNative) && finiteDashboard(row.CostChangeNative) && finiteDashboard(row.CostBasis) && row.CostBasis > 0 && finiteDashboard(row.CostChange)
 			if row.CostChangeAvailable {
 				row.CostReturn = row.CostChange / row.CostBasis * 100
 				row.CostChangeAvailable = finiteDashboard(row.CostReturn)
@@ -126,6 +144,10 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 		if exposure > 0 {
 			for name, weight := range weights {
 				denominators[name] += exposure * weight
+				if sectorMarketValues[name] == nil {
+					sectorMarketValues[name] = make(map[string]float64)
+				}
+				sectorMarketValues[name][currency] += row.Native * weight
 				if row.DayChangeAvailable {
 					sectorDenominators[name] += row.DayBasis * weight
 					sectorNumerators[name] += row.DayChange * weight
@@ -135,6 +157,10 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 				if row.CostChangeAvailable {
 					costSectorNumerators[name] += row.CostChange * weight
 					costSectorDenominators[name] += row.CostBasis * weight
+					if sectorProfitValues[name] == nil {
+						sectorProfitValues[name] = make(map[string]float64)
+					}
+					sectorProfitValues[name][currency] += row.CostChangeNative * weight
 				} else {
 					costSectorUnavailable[name] = true
 				}
@@ -142,15 +168,29 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 		}
 		d.Rows = append(d.Rows, row)
 	}
+	costComplete, costChange, costBasis := len(d.Rows) > 0, 0.0, 0.0
 	for i, row := range d.Rows {
 		if !row.BaseAvailable {
 			for name := range allocations[i] {
 				sectorUnavailable[name] = true
 				costSectorUnavailable[name] = true
 			}
+			costComplete = false
 			continue
 		}
 		d.GrossBase += math.Abs(row.Base)
+		if row.CostChangeAvailable {
+			costChange += row.CostChange
+			costBasis += row.CostBasis
+		} else {
+			costComplete = false
+		}
+	}
+	if costComplete && costBasis > 0 && finiteDashboard(costChange) && finiteDashboard(costBasis) {
+		costReturn := costChange / costBasis * 100
+		if finiteDashboard(costReturn) {
+			d.CostChange, d.CostReturn, d.CostChangeAvailable = costChange, costReturn, true
+		}
 	}
 	for i := range d.Rows {
 		row := &d.Rows[i]
@@ -187,6 +227,10 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			if finiteDashboard(costChange) && finiteDashboard(costReturn) {
 				sector.CostChange, sector.CostReturn, sector.CostChangeAvailable = costChange, costReturn, true
 			}
+		}
+		sector.MarketValues = dashboardCurrencyValues(sectorMarketValues[name])
+		if sector.CostChangeAvailable {
+			sector.ProfitValues = dashboardCurrencyValues(sectorProfitValues[name])
 		}
 		d.Sectors = append(d.Sectors, sector)
 	}
@@ -226,6 +270,17 @@ func FXRate(from, to string, rates map[string]float64) (float64, bool) {
 }
 
 func finiteDashboard(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
+
+func dashboardCurrencyValues(values map[string]float64) []DashboardCurrencyValue {
+	currencies := slices.Sorted(maps.Keys(values))
+	result := make([]DashboardCurrencyValue, 0, len(currencies))
+	for _, currency := range currencies {
+		if finiteDashboard(values[currency]) {
+			result = append(result, DashboardCurrencyValue{Currency: currency, Amount: values[currency]})
+		}
+	}
+	return result
+}
 
 func dashboardSectorWeights(h DashboardHolding) map[string]float64 {
 	weights := make(map[string]float64)
