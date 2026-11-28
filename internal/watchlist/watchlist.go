@@ -182,32 +182,45 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 }
 
 func (m *Model) updateBadges() {
-	maxUp, maxDown := 0.0, 0.0
+	dailyUp, dailyDown, valueUp, valueDown := 0.0, 0.0, 0.0, 0.0
 	for _, asset := range m.assets {
-		p, ok := badgeChangePercent(asset)
-		if !ok || math.Abs(p) <= 0.05 {
-			continue
+		if p, ok := badgeChangePercent(asset); ok && math.Abs(p) > 0.05 {
+			if p > dailyUp {
+				dailyUp = p
+			}
+			if p < dailyDown {
+				dailyDown = p
+			}
 		}
-		if p > maxUp {
-			maxUp = p
-		}
-		if p < maxDown {
-			maxDown = p
+		if p, ok := badgeValueChangePercent(asset); ok && math.Abs(p) > 0.05 {
+			if p > valueUp {
+				valueUp = p
+			}
+			if p < valueDown {
+				valueDown = p
+			}
 		}
 	}
 	for _, asset := range m.assets {
-		badge := ""
-		p, ok := badgeChangePercent(asset)
-		if ok {
-			if maxUp > 0 && p == maxUp {
-				badge = "▲ top"
+		badges := make([]row.Badge, 0, 2)
+		if p, ok := badgeChangePercent(asset); ok {
+			if dailyUp > 0 && p == dailyUp {
+				badges = append(badges, row.Badge{Text: "Daily Δ", Direction: 1})
 			}
-			if maxDown < 0 && p == maxDown {
-				badge = "▼ top"
+			if dailyDown < 0 && p == dailyDown {
+				badges = append(badges, row.Badge{Text: "Daily Δ", Direction: -1})
+			}
+		}
+		if p, ok := badgeValueChangePercent(asset); ok {
+			if valueUp > 0 && p == valueUp {
+				badges = append(badges, row.Badge{Text: "Value Δ", Direction: 1})
+			}
+			if valueDown < 0 && p == valueDown {
+				badges = append(badges, row.Badge{Text: "Value Δ", Direction: -1})
 			}
 		}
 		if row := m.rowsBySymbol[asset.Symbol]; row != nil {
-			row.SetBadge(badge)
+			row.SetBadges(badges)
 		}
 	}
 }
@@ -215,6 +228,15 @@ func (m *Model) updateBadges() {
 func badgeChangePercent(asset *c.Asset) (float64, bool) {
 	change, percent := asset.QuotePrice.Change, asset.QuotePrice.ChangePercent
 	if asset.QuoteUnavailable || math.IsNaN(change) || math.IsInf(change, 0) || change == 0 || math.IsNaN(percent) || math.IsInf(percent, 0) {
+		return 0, false
+	}
+	return math.Copysign(math.Abs(percent), change), true
+}
+
+func badgeValueChangePercent(asset *c.Asset) (float64, bool) {
+	change, percent := asset.Position.TotalChange.Amount, asset.Position.TotalChange.Percent
+	if asset.PositionError || asset.PositionUnavailable || asset.QuoteUnavailable || !(asset.Position.UnitCost*asset.Position.Quantity > 0) ||
+		change == 0 || math.IsNaN(change) || math.IsInf(change, 0) || math.IsNaN(percent) || math.IsInf(percent, 0) {
 		return 0, false
 	}
 	return math.Copysign(math.Abs(percent), change), true

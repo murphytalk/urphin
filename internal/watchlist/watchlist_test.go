@@ -70,15 +70,15 @@ func TestTopMoverBadgesTrackExactTiedExtremesAndUpdates(t *testing.T) {
 		{Symbol: "FLAT", QuotePrice: c.QuotePrice{Change: .05, ChangePercent: .05}},
 	})
 	for _, symbol := range []string{"UP1", "UP2"} {
-		if !strings.Contains(m.rowsBySymbol[symbol].View(), "▲ top") {
+		if !strings.Contains(m.rowsBySymbol[symbol].View(), "Daily Δ") {
 			t.Fatalf("%s missing tied leader badge", symbol)
 		}
 	}
-	if !strings.Contains(m.rowsBySymbol["DOWN"].View(), "▼ top") {
+	if !strings.Contains(m.rowsBySymbol["DOWN"].View(), "Daily Δ") {
 		t.Fatal("down leader missing badge")
 	}
 	m.Update(UpdateAssetsMsg{{Symbol: "DOWN", QuotePrice: c.QuotePrice{Change: -.05, ChangePercent: -.05}}})
-	if strings.Contains(m.rowsBySymbol["DOWN"].View(), "▼ top") {
+	if strings.Contains(m.rowsBySymbol["DOWN"].View(), "Daily Δ") {
 		t.Fatal("stale down badge retained")
 	}
 }
@@ -89,11 +89,58 @@ func TestBadgeRanksDailyPercentWhenLatestTickDirectionDiffers(t *testing.T) {
 		{Symbol: "ADX", QuotePrice: c.QuotePrice{Change: -6.5, ChangePercent: 6.5}},
 		{Symbol: "SPMO", QuotePrice: c.QuotePrice{Change: 3.49, ChangePercent: -3.49}},
 	})
-	if !strings.Contains(m.rowsBySymbol["ADX"].View(), "▼ top") {
+	if !strings.Contains(m.rowsBySymbol["ADX"].View(), "Daily Δ") {
 		t.Fatal("displayed daily decliner missing drop badge")
 	}
-	if !strings.Contains(m.rowsBySymbol["SPMO"].View(), "▲ top") {
+	if !strings.Contains(m.rowsBySymbol["SPMO"].View(), "Daily Δ") {
 		t.Fatal("displayed daily gainer ranked as a drop")
+	}
+}
+
+func TestDailyAndValueBadgesRankIndependently(t *testing.T) {
+	m := NewModel(Config{Styles: watchlistStyles()})
+	m.Update(SetAssetsMsg{
+		{Symbol: "DAILY", QuotePrice: c.QuotePrice{Change: 3, ChangePercent: 3}, Position: c.Position{UnitCost: 10, Quantity: 10, TotalChange: c.PositionChange{Amount: 20, Percent: 4}}},
+		{Symbol: "VALUE", QuotePrice: c.QuotePrice{Change: 2, ChangePercent: 2}, Position: c.Position{UnitCost: 10, Quantity: 10, TotalChange: c.PositionChange{Amount: 40, Percent: 8}}},
+		{Symbol: "VALUE-DOWN", QuotePrice: c.QuotePrice{Change: .3, ChangePercent: .3}, Position: c.Position{UnitCost: 10, Quantity: 10, TotalChange: c.PositionChange{Amount: -50, Percent: -10}}},
+	})
+	for symbol, want := range map[string]string{
+		"DAILY":      "Daily Δ",
+		"VALUE":      "Value Δ",
+		"VALUE-DOWN": "Value Δ",
+	} {
+		got := ansi.Strip(m.rowsBySymbol[symbol].View())
+		if !strings.Contains(got, want) {
+			t.Errorf("%s badge = %q; want %q", symbol, got, want)
+		}
+		if symbol == "DAILY" && strings.Contains(got, "Value Δ") {
+			t.Errorf("%s received a non-extreme value badge: %q", symbol, got)
+		}
+		if symbol != "DAILY" && strings.Contains(got, "Daily Δ") {
+			t.Errorf("%s received a non-extreme daily badge: %q", symbol, got)
+		}
+	}
+}
+
+func TestValueBadgesRequireAvailablePositionBasis(t *testing.T) {
+	valid := c.Position{UnitCost: 10, Quantity: 10, TotalChange: c.PositionChange{Amount: 20, Percent: 4}}
+	invalid := valid
+	invalid.UnitCost = 0
+	m := NewModel(Config{Styles: watchlistStyles()})
+	m.Update(SetAssetsMsg{
+		{Symbol: "VALID", Position: valid},
+		{Symbol: "NO-BASIS", Position: invalid},
+		{Symbol: "NO-POSITION", Position: valid, PositionUnavailable: true},
+		{Symbol: "NO-QUOTE", Position: valid, QuoteUnavailable: true},
+		{Symbol: "POSITION-ERROR", Position: valid, PositionError: true},
+	})
+	for _, symbol := range []string{"NO-BASIS", "NO-POSITION", "NO-QUOTE", "POSITION-ERROR"} {
+		if got := ansi.Strip(m.rowsBySymbol[symbol].View()); strings.Contains(got, "Value Δ") {
+			t.Errorf("%s received a value badge without usable basis: %q", symbol, got)
+		}
+	}
+	if got := ansi.Strip(m.rowsBySymbol["VALID"].View()); !strings.Contains(got, "Value Δ") {
+		t.Errorf("valid position missing value badge: %q", got)
 	}
 }
 
