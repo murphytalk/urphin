@@ -81,7 +81,7 @@ app:
 ```
 
 Intensity is `min(abs(change) / cap, 1)`, transformed by the selected curve:
-linear uses `x`, sqrt uses `sqrt(x)`, and tanh uses `tanh(3x)/tanh(3)`. Values
+linear uses `x`, sqrt uses `sqrt(x)`, and tanh uses `tanh(1.5x)/tanh(1.5)`. Values
 at or below 0.05% use neutral color; larger values saturate at the configured
 cap. The dead zone affects color only: signed values and arrows remain visible.
 The watchlist marks positive and negative daily leaders with `▲ top` and `▼ top`.
