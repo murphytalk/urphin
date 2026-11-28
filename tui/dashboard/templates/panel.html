@@ -19,17 +19,23 @@
 {{if and (eq .GrossBase 0.0) .Rows}}<p class="status-banner" role="status">No comparable exposure can be charted yet.</p>{{end}}
 
 <section class="summary-grid" aria-label="Portfolio summary">
-  <article class="summary-card summary-card-primary">
-    <p class="card-label">Gross exposure</p>
-    {{range .NativeGross}}<p class="summary-value">{{money .Amount}} <span>{{.Currency}}</span></p>{{else}}<p class="summary-value muted">—</p>{{end}}
-    <div class="currency-breakdown" aria-label="Gross exposure in base currency"><span><b>{{.Base}}</b> {{money .GrossBase}}</span></div>
-    <p class="card-note">Total valued market exposure</p>
-  </article>
   <article class="summary-card">
     <p class="card-label">Net exposure</p>
-    {{range .NativeNet}}<p class="summary-value {{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{signedMoney .Amount}} <span>{{.Currency}}</span></p>{{else}}<p class="summary-value muted">—</p>{{end}}
-    <div class="currency-breakdown" aria-label="Net exposure in base currency"><span><b>{{.Base}}</b> {{signedMoney .NetBase}}</span></div>
+    {{range .NativeNet}}<p class="summary-value {{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{with amount .Amount false}}{{.Major}}<small class="amount-decimals">{{.Decimal}}</small>{{end}} <span>{{.Currency}}</span></p>{{else}}<p class="summary-value muted">—</p>{{end}}
+    <div class="currency-breakdown" aria-label="Net exposure in base currency"><span><b>{{.Base}}</b> {{with amount .NetBase false}}{{.Major}}<small class="amount-decimals">{{.Decimal}}</small>{{end}}</span></div>
     <p class="card-note">Signed value of priced holdings</p>
+  </article>
+  <article class="summary-card summary-card-primary">
+    <p class="card-label">Total profit / loss</p>
+    {{if .ProfitAvailable}}
+    {{range .NativeProfit}}<p class="summary-value {{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{with amount .Amount true}}{{.Major}}<small class="amount-decimals">{{.Decimal}}</small>{{end}} <span>{{.Currency}}</span></p>{{end}}
+    <div class="currency-breakdown {{if gt .TotalProfit 0.0}}positive{{else if lt .TotalProfit 0.0}}negative{{else}}neutral{{end}}" aria-label="Profit or loss in base currency"><span><b>{{.Base}}</b> {{with amount .TotalProfit true}}{{.Major}}<small class="amount-decimals">{{.Decimal}}</small>{{end}}</span></div>
+    <p class="card-note">Total change vs. cost basis</p>
+    {{else}}
+    <p class="summary-value muted">Unavailable</p>
+    <div class="currency-breakdown" aria-label="Profit or loss in base currency"><span><b>{{.Base}}</b> Unavailable</span></div>
+    <p class="card-note">{{if .Rows}}Complete cost basis unavailable{{else}}No open positions{{end}}</p>
+    {{end}}
   </article>
   <article class="summary-card">
     <p class="card-label">Positions</p>
@@ -43,8 +49,8 @@
     <div class="panel-heading"><div><p class="section-kicker">ALLOCATION</p><h2>Holdings</h2></div><span class="panel-meta">{{.ValuedCount}} valued</span></div>
     <div class="holdings-layout">
       <div class="donut-wrap"><svg id="holdings-chart" role="img" aria-label="Holding exposure donut chart"></svg></div>
-      <ul class="holding-legend" aria-label="Holding values">
-        {{range .Rows}}{{if .BaseAvailable}}<li data-symbol="{{.Symbol}}"><span class="legend-dot"></span><span class="legend-main"><strong>{{.Symbol}}</strong><small>{{signedMoney .Native}} {{.Currency}}</small></span><span class="legend-side"><strong>{{percent .Exposure}}</strong><small>{{signedMoney .Base}} {{$.Base}}</small></span></li>{{end}}{{end}}
+      <ul class="holding-legend" aria-label="Ticker allocation">
+        {{range .Rows}}<li data-symbol="{{.Symbol}}"><span class="legend-dot"></span><span class="legend-main"><strong>{{.Symbol}}</strong><small>{{if .BaseAvailable}}{{percent .Exposure}}{{else}}—{{end}}</small></span></li>{{end}}
       </ul>
     </div>
   </section>
@@ -66,12 +72,16 @@
     <div id="sector-view" role="tabpanel" aria-labelledby="sector-tab"><svg id="sector-chart" role="img" aria-label="Sector daily performance treemap"></svg></div>
     <div id="ticker-view" role="tabpanel" aria-labelledby="ticker-tab" hidden><svg id="ticker-chart" role="img" aria-label="Ticker daily performance treemap"></svg></div>
     <div class="sector-legend" aria-label="Sector values">
-      {{range .Sectors}}<div class="sector-row" data-daily="{{if .DailyChangeAvailable}}{{printf "%+.2f%%" .DailyChange}}{{else}}Unavailable{{end}}" data-cost="{{if .CostChangeAvailable}}{{signedMoney .CostChange}} {{$.Base}}{{else}}Unavailable{{end}}" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}">
+      {{range .Sectors}}<div class="sector-row" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}">
         <span class="sector-name"><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Name}}</span>
-        <strong style="color: {{.Color}}">{{if .DailyChangeAvailable}}{{printf "%+.2f%%" .DailyChange}}{{else}}Unavailable{{end}}</strong><span>{{percent .Exposure}}</span></div>{{end}}
-      {{range .Tickers}}<div class="sector-row ticker-row" data-daily="{{.DailyLabel}}" data-cost="{{.CostLabel}}" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}" hidden>
+        <span class="map-value-set" data-map-value="daily"><span>{{percent .Exposure}} | {{if .DailyChangeAvailable}}{{printf "%.2f%%" .DailyChange}}{{else}}Unavailable{{end}}</span>{{range .MarketValues}}<span class="{{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{money .Amount}} {{.Currency}}</span>{{end}}</span>
+        <span class="map-value-set" data-map-value="cost" hidden><span>{{percent .Exposure}}</span>{{if .CostChangeAvailable}}{{range .ProfitValues}}<span class="{{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{signedMoney .Amount}} {{.Currency}}</span>{{end}}{{else}}<span class="muted">Unavailable</span>{{end}}</span>
+      </div>{{end}}
+      {{range .Tickers}}<div class="sector-row ticker-row" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}" hidden>
         <span class="sector-name"><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Symbol}}</span>
-        <strong style="color: {{.Color}}">{{.DailyLabel}}</strong><span>{{percent .Exposure}}</span></div>{{end}}
+        <span class="map-value-set" data-map-value="daily"><span>{{percent .Exposure}} | {{.DailyLabel}}</span>{{range .MarketValues}}<span class="{{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{money .Amount}} {{.Currency}}</span>{{end}}</span>
+        <span class="map-value-set" data-map-value="cost" hidden><span>{{percent .Exposure}}</span>{{if .CostChangeAvailable}}{{range .ProfitValues}}<span class="{{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{signedMoney .Amount}} {{.Currency}}</span>{{end}}{{else}}<span class="muted">Unavailable</span>{{end}}</span>
+      </div>{{end}}
     </div>
     <div class="performance-key" aria-label="Performance colors">{{range .PerformanceKey}}<span><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Label}}</span>{{end}}<span data-scale-label>{{.ScaleLabel}}</span></div>
     <p class="chart-note" data-sector-note>Tile area shows gross exposure. Daily change uses current quantities and FX.</p>
@@ -83,7 +93,7 @@
   <div class="table-scroll"><table>
     <thead><tr><th scope="col">Asset</th><th scope="col">Sector</th><th scope="col">Native value</th><th scope="col">Base value</th><th scope="col">Weight</th><th scope="col">Status</th></tr></thead>
     <tbody>
-      {{range .Rows}}<tr><td><strong class="ticker">{{.Symbol}}</strong></td><td>{{.Sector}}</td><td>{{if .NativeAvailable}}<span class="{{if gt .Native 0.0}}positive{{else if lt .Native 0.0}}negative{{else}}neutral{{end}}">{{signedMoney .Native}}</span> <span class="currency">{{.Currency}}</span>{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .BaseAvailable}}<span class="{{if gt .Base 0.0}}positive{{else if lt .Base 0.0}}negative{{else}}neutral{{end}}">{{signedMoney .Base}}</span> <span class="currency">{{$.Base}}</span>{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .BaseAvailable}}{{percent .Exposure}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .Status}}<span class="status-pill">{{.Status}}</span>{{else}}<span class="muted">Live</span>{{end}}</td></tr>
+      {{range .Rows}}<tr><td><strong class="ticker">{{.Symbol}}</strong></td><td>{{.Sector}}</td><td>{{if .NativeAvailable}}<span class="{{if gt .Native 0.0}}positive{{else if lt .Native 0.0}}negative{{else}}neutral{{end}}">{{money .Native}}</span> <span class="currency">{{.Currency}}</span>{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .BaseAvailable}}<span class="{{if gt .Base 0.0}}positive{{else if lt .Base 0.0}}negative{{else}}neutral{{end}}">{{money .Base}}</span> <span class="currency">{{$.Base}}</span>{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .BaseAvailable}}{{percent .Exposure}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .Status}}<span class="status-pill">{{.Status}}</span>{{else}}<span class="muted">Live</span>{{end}}</td></tr>
       {{else}}<tr><td class="empty-state" colspan="6">{{if eq .Status "Waiting for quotes"}}Waiting for quote data{{else if eq .Status "No open holdings in this watchlist"}}No open holdings in this watchlist{{else}}No open holdings{{end}}</td></tr>{{end}}
     </tbody>
   </table></div>

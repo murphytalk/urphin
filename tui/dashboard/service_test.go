@@ -162,17 +162,17 @@ func TestSnapshotKeepsUnlistedHoldingsInAllAndFiltersNamedList(t *testing.T) {
 func TestSnapshotShowsNativeCurrencyTotalsAndGroupedValues(t *testing.T) {
 	s, _ := fixtureDashboard(t, nil, []fin.DashboardHolding{{Symbol: "USD", Currency: "USD", Sector: "Technology", Shares: 1, Price: 12345.67}, {Symbol: "EUR", Currency: "EUR", Sector: "Healthcare", Shares: -1, Price: 9876.54}}, []c.QuoteUpdate{{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.098886}}})
 	v, ok := s.snapshot("__all")
-	if !ok || len(v.NativeGross) != 2 || v.NativeGross[0] != (currencyAmount{Currency: "EUR", Amount: 9876.54}) || v.NativeNet[0] != (currencyAmount{Currency: "EUR", Amount: -9876.54}) {
-		t.Fatalf("native totals = gross %+v, net %+v, valid=%v", v.NativeGross, v.NativeNet, ok)
+	if !ok || len(v.NativeNet) != 2 || v.NativeNet[0] != (currencyAmount{Currency: "EUR", Amount: -9876.54}) {
+		t.Fatalf("native net totals = %+v, valid=%v", v.NativeNet, ok)
 	}
 	w := httptest.NewRecorder()
 	if err := pages.ExecuteTemplate(w, "panel", v); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"9,876.54", "12,345.67", "&#43;12,345.67", "-9,876.54", "53.2%", "46.8%",
-		`<p class="summary-value">9,876.54 <span>EUR</span></p>`,
 		`<p class="summary-value negative">-9,876.54 <span>EUR</span></p>`,
-		`aria-label="Gross exposure in base currency"><span><b>USD</b> 23,198.86</span>`,
+		`<p class="card-label">Total profit / loss</p>`,
+		`<p class="card-note">Complete cost basis unavailable</p>`,
 		`aria-label="Net exposure in base currency"><span><b>USD</b> &#43;1,492.48</span>`,
 	} {
 		if !strings.Contains(w.Body.String(), want) {
@@ -439,7 +439,7 @@ func TestServiceStartSSEAndShutdown(t *testing.T) {
 		}
 		initial.WriteString(line)
 	}
-	if !strings.Contains(initial.String(), "Gross exposure") {
+	if !strings.Contains(initial.String(), "Total profit / loss") {
 		t.Fatalf("initial SSE snapshot missing panel: %s", initial.String())
 	}
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)

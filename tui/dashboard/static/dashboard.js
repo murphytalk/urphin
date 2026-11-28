@@ -2,6 +2,7 @@
   const palette = window.d3?.schemeTableau10 ?? ['#58d6c2', '#8b9cff', '#f0ad68', '#d98ab7', '#76c4e2', '#a7cf71', '#d78276', '#b19be0', '#e0cb75', '#78c7ab'];
   const formatMoney = value => value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const formatPercent = value => `${value.toLocaleString(undefined, {maximumFractionDigits: 1})}%`;
+  const formatSignedPercent = value => `${value > 0 ? '+' : ''}${formatPercent(value)}`;
   let sectorMetric = 'daily';
   let mapTab = 'sector';
 
@@ -14,9 +15,12 @@
     const chart = d3.select(node);
     chart.selectAll('*').remove();
     chart.attr('viewBox', `0 0 ${width} ${height}`);
+    node.setAttribute('aria-label', data.profit_available
+      ? `Holding allocation donut chart, profit/loss return ${formatSignedPercent(data.profit_percent)}`
+      : 'Holding allocation donut chart, profit/loss return unavailable');
 
     const rows = data.rows.filter(row => Math.abs(row.base) > 0);
-    const colors = d3.scaleOrdinal(rows.map(row => row.symbol), palette);
+    const colors = d3.scaleOrdinal(data.rows.map(row => row.symbol), palette);
     const legend = document.querySelectorAll('.holding-legend li[data-symbol]');
     legend.forEach(item => item.style.setProperty('--legend-color', colors(item.dataset.symbol)));
     if (!rows.length) return;
@@ -30,11 +34,12 @@
       .append('title').text(item => `${item.data.symbol}: ${item.data.base > 0 ? '+' : ''}${formatMoney(item.data.base)} ${data.base}`);
 
     center.append('text').attr('class', 'donut-center-value').attr('y', -2)
-      .text(formatMoney(data.gross));
-    center.append('text').attr('class', 'donut-center-label').attr('y', 17).text(`GROSS ${data.base}`);
+      .style('fill', !data.profit_available ? '#8795a8' : data.profit_percent > 0 ? 'var(--green)' : data.profit_percent < 0 ? 'var(--red)' : '#c0cad6')
+      .text(data.profit_available ? formatSignedPercent(data.profit_percent) : '—');
+    center.append('text').attr('class', 'donut-center-label').attr('y', 17).text('P/L RETURN');
   }
 
-  function drawTreemap(selector, items, nameKey, data) {
+  function drawTreemap(selector, items, nameKey) {
     const node = document.querySelector(selector);
     if (!node || !window.d3) return;
     const width = Math.max(280, node.clientWidth || 420);
@@ -52,28 +57,27 @@
       .attr('width', item => item.x1 - item.x0)
       .attr('height', item => item.y1 - item.y0)
       .attr('fill', item => sectorMetric === 'cost' ? item.data.cost_color || '#344153' : item.data.color || '#344153');
-    tiles.append('title').text(item => {
-      const available = sectorMetric === 'cost' ? item.data.cost_available : item.data.available;
-      const value = sectorMetric === 'cost' ? item.data.cost_change : item.data.change;
-      const change = available
-        ? sectorMetric === 'cost' ? `${value > 0 ? '+' : ''}${formatMoney(value)} ${data.base}` : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
-        : sectorMetric === 'cost' ? 'Gain vs. cost unavailable' : 'Daily change unavailable';
-      return `${item.data[nameKey]}: ${change}, ${formatPercent(item.data.exposure)} exposure`;
-    });
-    tiles.filter(item => item.x1 - item.x0 > 105 && item.y1 - item.y0 > 56).each(function (item) {
+    const valueLines = item => {
+      if (sectorMetric === 'daily') {
+        const change = item.data.available ? formatPercent(item.data.change) : 'Unavailable';
+        return [`${formatPercent(item.data.exposure)} | ${change}`,
+          ...(item.data.market_values || []).map(value => `${formatMoney(value.amount)} ${value.currency}`)];
+      }
+      return [formatPercent(item.data.exposure), ...(item.data.cost_available
+        ? (item.data.profit_values || []).map(value => `${value.amount > 0 ? '+' : ''}${formatMoney(value.amount)} ${value.currency}`)
+        : ['Unavailable'])];
+    };
+    tiles.append('title').text(item => `${item.data[nameKey]}\n${valueLines(item).join('\n')}`);
+    tiles.filter(item => item.x1 - item.x0 > 105 && item.y1 - item.y0 > 42).each(function (item) {
       const group = d3.select(this);
       const maxChars = Math.max(8, Math.floor((item.x1 - item.x0 - 18) / 7));
       const valueName = item.data[nameKey];
       const name = valueName.length > maxChars ? `${valueName.slice(0, maxChars - 1)}…` : valueName;
       group.append('text').attr('class', 'sector-label').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 24).text(name);
-      const available = sectorMetric === 'cost' ? item.data.cost_available : item.data.available;
-      const value = sectorMetric === 'cost' ? item.data.cost_change : item.data.change;
-      const details = available
-        ? `${sectorMetric === 'cost' ? `${value > 0 ? '+' : ''}${formatMoney(value)} ${data.base}` : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`}  ·  ${formatPercent(item.data.exposure)}`
-        : `Unavailable  ·  ${formatPercent(item.data.exposure)}`;
       const textColor = sectorMetric === 'cost' ? item.data.cost_text_color : item.data.text_color;
-      group.selectAll('text').attr('fill', textColor || '#fff');
-      group.append('text').attr('class', 'sector-subtitle').attr('fill', textColor || '#fff').attr('x', 12).attr('y', 43).text(details);
+      valueLines(item).slice(0, Math.max(1, Math.floor((item.y1 - item.y0 - 34) / 14))).forEach((line, index) => {
+        group.append('text').attr('class', 'sector-subtitle').attr('fill', textColor || '#fff').attr('x', 12).attr('y', 43 + index * 14).text(line);
+      });
     });
   }
 
@@ -91,8 +95,8 @@
     const data = readData();
     if (!data || !window.d3) return;
     drawHoldings(data);
-    drawTreemap('#sector-chart', data.sectors, 'name', data);
-    drawTreemap('#ticker-chart', data.rows, 'symbol', data);
+    drawTreemap('#sector-chart', data.sectors, 'name');
+    drawTreemap('#ticker-chart', data.rows, 'symbol');
   }
 
   function updateSectorMetric() {
@@ -106,13 +110,14 @@
       ? 'Color scale uses return vs. cost'
       : 'Daily scale';
     panel.querySelector('[data-sector-note]').textContent = isCost
-      ? `Tile area shows gross exposure. Values show unrealized gain or loss in ${data.base}; colors show return versus cost.`
-      : 'Tile area shows gross exposure. Daily change uses current quantities and FX.';
+      ? 'Tile area shows gross exposure. Gain or loss values use native currency; colors show return versus cost.'
+      : 'Tile area shows gross exposure. Allocation and daily change share first line; market values use native currency.';
     panel.querySelectorAll('.sector-row').forEach(row => {
       const color = row.dataset[isCost ? 'costColor' : 'dailyColor'];
-      row.querySelector('strong').textContent = row.dataset[isCost ? 'cost' : 'daily'];
-      row.querySelector('strong').style.color = color;
       row.querySelector('.sector-swatch').style.background = color;
+      row.querySelectorAll('[data-map-value]').forEach(values => {
+        values.hidden = values.dataset.mapValue !== (isCost ? 'cost' : 'daily');
+      });
     });
     const selector = document.querySelector(`input[name="sector-metric"][value="${sectorMetric}"]`);
     if (selector) selector.checked = true;
@@ -131,6 +136,7 @@
     document.querySelectorAll('.sector-row').forEach(row => {
       row.hidden = isTicker ? !row.classList.contains('ticker-row') : row.classList.contains('ticker-row');
     });
+    updateSectorMetric();
     renderCharts();
   }
 
@@ -178,7 +184,6 @@
     else url.searchParams.set('scope', data.scope);
     url.searchParams.delete('refresh');
     if (url.href !== location.href) history.replaceState(history.state, '', url);
-    updateSectorMetric();
     updateMapTab();
     if (!window.EventSource) return;
 
