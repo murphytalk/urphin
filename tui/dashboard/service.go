@@ -49,17 +49,16 @@ type Service struct {
 	cancel    context.CancelFunc
 }
 
-func New(parent context.Context, source portfolioSource, base string, resolvers ...marketmove.Resolver) *Service {
+func New(parent context.Context, source portfolioSource, base string, market marketmove.Resolver) (*Service, error) {
+	if !market.Valid() {
+		return nil, fmt.Errorf("dashboard requires a validated market move resolver")
+	}
 	ctx, cancel := context.WithCancel(parent)
 	base = strings.ToUpper(strings.TrimSpace(base))
 	if base == "" {
 		base = "USD"
 	}
-	market := marketmove.Default()
-	if len(resolvers) > 0 {
-		market = resolvers[0]
-	}
-	return &Service{portfolio: source, base: base, market: market, ctx: ctx, cancel: cancel}
+	return &Service{portfolio: source, base: base, market: market, ctx: ctx, cancel: cancel}, nil
 }
 
 func (s *Service) Start(parent context.Context, port int) (string, bool, error) {

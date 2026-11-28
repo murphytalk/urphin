@@ -20,6 +20,7 @@ import (
 	"github.com/murphytalk/urphin/internal/marketdata"
 	"github.com/murphytalk/urphin/internal/marketdata/mktfeed"
 	"github.com/murphytalk/urphin/shared/fin"
+	"github.com/murphytalk/urphin/shared/marketmove"
 	"github.com/murphytalk/urphin/shared/portfolio"
 )
 
@@ -54,7 +55,15 @@ func fixtureDashboard(t *testing.T, lists []databackend.Watchlist, holdings []fi
 		portfolio.MergeQuote(snapshot.Quotes, q)
 	}
 	fixture := &snapshotFixture{snapshot: snapshot, changed: make(chan struct{})}
-	return New(t.Context(), fixture, "USD"), fixture
+	resolver, err := marketmove.New(marketmove.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := New(t.Context(), fixture, "USD", resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service, fixture
 }
 
 func backendDashboard(t *testing.T, ctx context.Context, db databackend.DataBackend) (*Service, *portfolio.Service) {
@@ -64,7 +73,15 @@ func backendDashboard(t *testing.T, ctx context.Context, db databackend.DataBack
 		t.Fatal(err)
 	}
 	t.Cleanup(p.Close)
-	return New(ctx, p, "USD"), p
+	resolver, err := marketmove.New(marketmove.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(ctx, p, "USD", resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, p
 }
 
 func TestPageEscapesDataAndKeepsSyntheticAllDistinct(t *testing.T) {
@@ -108,6 +125,12 @@ func TestPageEscapesDataAndKeepsSyntheticAllDistinct(t *testing.T) {
 	empty.handlePage(w, httptest.NewRequest("GET", "/", nil))
 	if !strings.Contains(w.Body.String(), "No open holdings") {
 		t.Fatalf("empty page = %s", w.Body.String())
+	}
+}
+
+func TestNewRejectsUnvalidatedMarketResolver(t *testing.T) {
+	if _, err := New(context.Background(), &snapshotFixture{}, "USD", marketmove.Resolver{}); err == nil {
+		t.Fatal("accepted zero-value market resolver")
 	}
 }
 
