@@ -18,6 +18,7 @@ import (
 	mktdata "github.com/murphytalk/urphin/internal/marketdata"
 	"github.com/murphytalk/urphin/internal/theme"
 	"github.com/murphytalk/urphin/shared/logging"
+	"github.com/murphytalk/urphin/shared/marketmove"
 	"github.com/murphytalk/urphin/tui/commands"
 	"github.com/murphytalk/urphin/tui/setup"
 	"github.com/murphytalk/urphin/tui/ui"
@@ -184,6 +185,10 @@ func run() (code int) {
 	if cfgErr != nil {
 		slog.Error("Failed to load config", "config", cfgPath, "error", cfgErr)
 		fmt.Fprintln(os.Stderr, cfgErr)
+		return 1
+	}
+	if _, err := marketmove.New(marketmove.Config{CapPercent: ctx.Cfg.App.MarketMoveCapPercent, Curve: ctx.Cfg.App.MarketMoveCurve}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	if dataBackendOverrideProvided {

@@ -137,6 +137,14 @@ func TestLoadMarketMoveSettings(t *testing.T) {
 	}
 }
 
+func TestLoadConfigRejectsInvalidMarketMoveScalars(t *testing.T) {
+	for _, body := range []string{"app:\n  market-move-cap-percent: nope\n", "app:\n  market-move-curve: [linear]\n"} {
+		if _, err := LoadConfig(writeCfg(t, body)); err == nil {
+			t.Fatalf("accepted invalid market move scalar: %s", body)
+		}
+	}
+}
+
 func TestLoadConfigMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent.yaml")
 
