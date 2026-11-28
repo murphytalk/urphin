@@ -329,8 +329,11 @@ func (m *Model) nameWidth() int {
 	if m.config.Asset.PositionError {
 		width += lipgloss.Width("! ")
 	}
-	for _, badge := range m.config.Badges {
-		width += lipgloss.Width(badge.Text) + 1
+	if len(m.config.Badges) > 0 {
+		width += 1 + lipgloss.Width(m.config.Badges[0].Text)
+		for _, badge := range m.config.Badges[1:] {
+			width += lipgloss.Width(" | ") + lipgloss.Width(badge.Text)
+		}
 	}
 	return max(WidthName, width)
 }
@@ -351,7 +354,11 @@ func textName(asset *c.Asset, styles theme.Styles, badges ...Badge) string {
 			}
 			texts = append(texts, badgeText)
 		}
-		symbol += " " + strings.Join(texts, " ")
+		separator := styles.TextBold("|")
+		if asset.PositionError {
+			separator = styles.Error.Render("|")
+		}
+		symbol += " " + strings.Join(texts, " "+separator+" ")
 	}
 	return symbol +
 		"\n" +

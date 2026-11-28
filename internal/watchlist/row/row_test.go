@@ -291,10 +291,10 @@ func TestBadgeExpandsNameColumnWithoutLosingPositionErrorMarker(t *testing.T) {
 	asset.PositionError = true
 	badges := []Badge{{Text: "Daily Δ", Direction: 1}, {Text: "Value Δ", Direction: -1}}
 	m := New(Config{Asset: asset, Styles: rowStyles(false), Badges: badges})
-	if got, want := m.nameWidth(), lipgloss.Width("! ")+lipgloss.Width(asset.Symbol)+lipgloss.Width("Daily Δ")+lipgloss.Width("Value Δ")+2; got < want {
+	if got, want := m.nameWidth(), lipgloss.Width("! ")+lipgloss.Width(asset.Symbol)+1+lipgloss.Width("Daily Δ")+lipgloss.Width(" | ")+lipgloss.Width("Value Δ"); got < want {
 		t.Fatalf("name width %d < badge content %d", got, want)
 	}
-	if got := ansi.Strip(textName(asset, rowStyles(false), badges...)); !strings.Contains(got, "! VERYLONGSYMBOL Daily Δ Value Δ") {
+	if got := ansi.Strip(textName(asset, rowStyles(false), badges...)); !strings.Contains(got, "! VERYLONGSYMBOL Daily Δ | Value Δ") {
 		t.Fatalf("name lost marker or badge: %q", got)
 	}
 }
@@ -310,6 +310,11 @@ func TestTopMoverBadgesUseMarketEndpointColors(t *testing.T) {
 	got = textName(asset, styles, Badge{Text: "Value Δ", Direction: -1})
 	if !strings.Contains(got, styles.Loss.Bold(true).Render("Value Δ")) {
 		t.Fatalf("bottom badge missing maximum market loss style: %q", got)
+	}
+	separator := styles.TextBold("|")
+	got = textName(asset, styles, Badge{Text: "Daily Δ", Direction: 1}, Badge{Text: "Value Δ", Direction: -1})
+	if !strings.Contains(got, " "+separator+" ") {
+		t.Fatalf("badge separator does not use ticker style: %q", got)
 	}
 }
 
