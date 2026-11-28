@@ -83,17 +83,17 @@ func TestTopMoverBadgesTrackExactTiedExtremesAndUpdates(t *testing.T) {
 	}
 }
 
-func TestBadgeDirectionMatchesDisplayedQuoteColorWhenFieldsDisagree(t *testing.T) {
+func TestBadgeRanksDailyPercentWhenLatestTickDirectionDiffers(t *testing.T) {
 	m := NewModel(Config{Styles: watchlistStyles()})
 	m.Update(SetAssetsMsg{
 		{Symbol: "ADX", QuotePrice: c.QuotePrice{Change: -1, ChangePercent: -2}},
 		{Symbol: "SPMO", QuotePrice: c.QuotePrice{Change: 1, ChangePercent: -5}},
 	})
-	if !strings.Contains(m.rowsBySymbol["ADX"].View(), "▼ top") {
-		t.Fatal("red decliner missing drop badge")
+	if strings.Contains(m.rowsBySymbol["ADX"].View(), "▼ top") {
+		t.Fatal("smaller daily drop received leader badge")
 	}
-	if !strings.Contains(m.rowsBySymbol["SPMO"].View(), "▲ top") {
-		t.Fatal("green row ranked as a drop")
+	if !strings.Contains(m.rowsBySymbol["SPMO"].View(), "▼ top") {
+		t.Fatal("largest daily percentage drop missing badge")
 	}
 }
 
