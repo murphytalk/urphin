@@ -11,24 +11,24 @@ func TestFixedScaleAndCurves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := r.Color(.05, "neutral"); got != "neutral" {
+		if got := r.ColorValue(.05, "neutral"); got != "neutral" {
 			t.Fatalf("%s dead zone = %s", curve, got)
 		}
-		if a, b := r.Color(2, "neutral"), r.Color(-2, "neutral"); a == b {
+		if a, b := r.ColorValue(2, "neutral"), r.ColorValue(-2, "neutral"); a == b {
 			t.Fatalf("%s direction colors match", curve)
 		}
-		if got := r.Color(99, "neutral"); got != "#00ff00" {
+		if got := r.ColorValue(99, "neutral"); got != "#00ff00" {
 			t.Fatalf("%s cap = %s", curve, got)
 		}
 	}
 	linear, _ := New(Config{Curve: "linear"})
-	if got := linear.Color(2, "#263342"); got != "#6eb86e" {
+	if got := linear.ColorValue(2, "#263342"); got != "#80a080" {
 		t.Fatalf("linear 2%% = %s", got)
 	}
-	if got := linear.Color(-2, "#263342"); got != "#b86e6e" {
+	if got := linear.ColorValue(-2, "#263342"); got != "#a08080" {
 		t.Fatalf("linear -2%% = %s", got)
 	}
-	if got := linear.Color(math.NaN(), "#263342"); got != "#263342" {
+	if got := linear.ColorValue(math.NaN(), "#263342"); got != "#263342" {
 		t.Fatalf("NaN = %s", got)
 	}
 }
@@ -53,13 +53,13 @@ func TestTanhUsesDocumentedScale(t *testing.T) {
 func TestMovedColorsIgnoreRendererNeutralContext(t *testing.T) {
 	r := Default()
 	for _, percent := range []float64{-.4, -.05 - .01, .1, .4, 2, 3, 5} {
-		dark := r.Color(percent, "#b8b8b8")
-		web := r.Color(percent, "#263342")
+		dark := r.ColorValue(percent, "#b8b8b8")
+		web := r.ColorValue(percent, "#263342")
 		if dark != web {
 			t.Errorf("%v%% color differs by renderer: TUI %s dashboard %s", percent, dark, web)
 		}
 	}
-	if r.Color(0, "#b8b8b8") == r.Color(0, "#263342") {
+	if r.ColorValue(0, "#b8b8b8") == r.ColorValue(0, "#263342") {
 		t.Error("flat neutral should retain renderer context")
 	}
 }
@@ -67,11 +67,11 @@ func TestMovedColorsIgnoreRendererNeutralContext(t *testing.T) {
 func TestValidation(t *testing.T) {
 	zero := 0.0
 	for _, cfg := range []Config{
-		{CapPercent: &zero}, {Curve: "bad"},
-		{CapPercent: func() *float64 { x := math.NaN(); return &x }()},
-		{CapPercent: func() *float64 { x := math.Inf(1); return &x }()},
-		{CapPercent: func() *float64 { x := -5.0; return &x }()},
-		{CapPercent: func() *float64 { x := DeadZone; return &x }()},
+		{ValueCapPercent: &zero}, {Curve: "bad"},
+		{DailyCapPercent: func() *float64 { x := math.NaN(); return &x }()},
+		{ValueCapPercent: func() *float64 { x := math.Inf(1); return &x }()},
+		{DailyCapPercent: func() *float64 { x := -5.0; return &x }()},
+		{ValueCapPercent: func() *float64 { x := DeadZone; return &x }()},
 	} {
 		if _, err := New(cfg); err == nil {
 			t.Fatalf("accepted invalid config: %+v", cfg)
@@ -81,11 +81,35 @@ func TestValidation(t *testing.T) {
 
 func TestCustomCap(t *testing.T) {
 	cap := 10.0
-	r, err := New(Config{CapPercent: &cap, Curve: "linear"})
+	r, err := New(Config{ValueCapPercent: &cap, Curve: "linear"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.CapPercent() != 10 || r.Curve() != "linear" || intensity(5, r.CapPercent(), r.Curve()) != .5 {
-		t.Fatalf("custom settings not applied: cap=%v curve=%s", r.CapPercent(), r.Curve())
+	if r.ValueCapPercent() != 10 || r.DailyCapPercent() != 1 || r.Curve() != "linear" || intensity(5, r.ValueCapPercent(), r.Curve()) != .5 {
+		t.Fatalf("custom settings not applied: value cap=%v daily cap=%v curve=%s", r.ValueCapPercent(), r.DailyCapPercent(), r.Curve())
+	}
+}
+
+func TestSeparateDefaultCaps(t *testing.T) {
+	r := Default()
+	if r.ValueCapPercent() != 10 || r.DailyCapPercent() != 1 {
+		t.Fatalf("defaults: value=%v daily=%v", r.ValueCapPercent(), r.DailyCapPercent())
+	}
+	if intensity(1, r.ValueCapPercent(), r.Curve()) == intensity(1, r.DailyCapPercent(), r.Curve()) {
+		t.Fatal("value and daily scales unexpectedly match")
+	}
+}
+
+func TestDailyAndValueCapsResolveIndependently(t *testing.T) {
+	daily, value := 1.0, 10.0
+	r, err := New(Config{DailyCapPercent: &daily, ValueCapPercent: &value, Curve: "linear"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ColorDaily(1, "#263342") != "#00ff00" || r.ColorValue(10, "#263342") != "#00ff00" {
+		t.Fatal("each cap should reach its endpoint independently")
+	}
+	if r.ColorDaily(.5, "#263342") == r.ColorValue(.5, "#263342") {
+		t.Fatal("same percentage should have distinct intensity under distinct caps")
 	}
 }

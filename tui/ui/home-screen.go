@@ -112,7 +112,11 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	marketConfig := marketmove.Config{}
 	if app.Cfg != nil {
 		fxPairConfigs = app.Cfg.App.FxPairs
-		marketConfig = marketmove.Config{CapPercent: app.Cfg.App.MarketMoveCapPercent, Curve: app.Cfg.App.MarketMoveCurve}
+		marketConfig = marketmove.Config{
+			ValueCapPercent: app.Cfg.App.MarketMoveValueCapPercent,
+			DailyCapPercent: app.Cfg.App.MarketMoveDailyCapPercent,
+			Curve:           app.Cfg.App.MarketMoveCurve,
+		}
 	}
 	marketResolver, err := marketmove.New(marketConfig)
 	if err != nil {

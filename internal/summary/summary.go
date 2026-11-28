@@ -75,9 +75,9 @@ func (m *Model) View() string {
 		return ""
 	}
 
-	textChange := m.styles.TextLabel("Day Change: ") + quoteChangeText(m.summary.DayChange.Amount, m.summary.DayChange.Percent, m.styles) +
+	textChange := m.styles.TextLabel("Day Change: ") + quoteChangeText(m.summary.DayChange.Amount, m.summary.DayChange.Percent, m.styles, false) +
 		m.styles.TextLabel(" • ") +
-		m.styles.TextLabel("Change: ") + quoteChangeText(m.summary.TotalChange.Amount, m.summary.TotalChange.Percent, m.styles)
+		m.styles.TextLabel("Change: ") + quoteChangeText(m.summary.TotalChange.Amount, m.summary.TotalChange.Percent, m.styles, true)
 	widthChange := ansi.PrintableRuneWidth(textChange)
 	textValue := m.styles.TextLabel(" • ") +
 		m.styles.TextLabel("Value: ") + m.styles.TextLabel(u.ConvertFloatToStringWithThousandsSeparator(m.summary.Value, false))
@@ -115,7 +115,10 @@ func (m *Model) View() string {
 
 }
 
-func quoteChangeText(change float64, changePercent float64, styles theme.Styles) string {
+func quoteChangeText(change float64, changePercent float64, styles theme.Styles, valueChange bool) string {
 	text := u.ConvertFloatToStringWithThousandsSeparator(change, false) + " (" + u.ConvertFloatToString(changePercent, false) + "%)"
+	if valueChange {
+		return theme.FormatValueChange(styles, change, changePercent, text)
+	}
 	return theme.FormatChange(styles, change, changePercent, text)
 }

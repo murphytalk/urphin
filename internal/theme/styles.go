@@ -15,6 +15,7 @@ import (
 type Styles struct {
 	Text, TextLight, TextLabel, TextBold, TextLine func(string) string
 	TextPrice                                      func(float64, string) string
+	TextValuePrice                                 func(float64, string) string
 	Accent, Gain, Loss, Warning, Error             lipgloss.Style
 	Tag                                            func(string) string
 	Selected, Popup                                lipgloss.Style
@@ -26,6 +27,7 @@ type Styles struct {
 	textColor                                      Color
 	noColor                                        bool
 	marketColor                                    func(float64, string) string
+	marketValueColor                               func(float64, string) string
 }
 
 func BuildMarketStyles(styles Styles, resolver marketmove.Resolver, dark bool, backgroundKnown ...bool) Styles {
@@ -42,12 +44,19 @@ func BuildMarketStyles(styles Styles, resolver marketmove.Resolver, dark bool, b
 		if styles.noColor {
 			return text
 		}
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.Color(percent, neutral))).Render(text)
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.ColorDaily(percent, neutral))).Render(text)
+	}
+	styles.marketValueColor = func(percent float64, text string) string {
+		if styles.noColor {
+			return text
+		}
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.ColorValue(percent, neutral))).Render(text)
 	}
 	styles.TextPrice = func(percent float64, text string) string { return styles.marketColor(percent, text) }
+	styles.TextValuePrice = func(percent float64, text string) string { return styles.marketValueColor(percent, text) }
 	if !styles.noColor {
-		styles.Gain = lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.Color(resolver.CapPercent(), neutral)))
-		styles.Loss = lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.Color(-resolver.CapPercent(), neutral)))
+		styles.Gain = lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.ColorDaily(resolver.DailyCapPercent(), neutral)))
+		styles.Loss = lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.ColorDaily(-resolver.DailyCapPercent(), neutral)))
 	}
 	return styles
 }
@@ -159,16 +168,36 @@ func (s Styles) price(percent float64, text string) string {
 func TextPrice(percent float64, text string, s Styles) string { return s.TextPrice(percent, text) }
 
 func FormatChange(s Styles, amount, percent float64, text string) string {
-	return FormatChangeWithAvailability(s, amount, percent, text, true)
+	return formatChange(s, amount, percent, text, true, false)
 }
 
 func FormatChangeWithAvailability(s Styles, amount, percent float64, text string, percentAvailable bool) string {
+	return formatChange(s, amount, percent, text, percentAvailable, false)
+}
+
+func FormatValueChange(s Styles, amount, percent float64, text string) string {
+	return formatChange(s, amount, percent, text, true, true)
+}
+
+func FormatValueChangeWithAvailability(s Styles, amount, percent float64, text string, percentAvailable bool) string {
+	return formatChange(s, amount, percent, text, percentAvailable, true)
+}
+
+func formatChange(s Styles, amount, percent float64, text string, percentAvailable, valueChange bool) string {
+	textPrice := s.TextPrice
+	marketColor := s.marketColor
+	if valueChange {
+		if s.TextValuePrice != nil {
+			textPrice = s.TextValuePrice
+		}
+		marketColor = s.marketValueColor
+	}
 	if math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return s.TextLabel("N/A")
 	}
 	if amount == 0 {
-		if s.marketColor != nil {
-			return s.TextPrice(0, text)
+		if marketColor != nil {
+			return textPrice(0, text)
 		}
 		return s.TextLight(text)
 	}
@@ -176,12 +205,12 @@ func FormatChangeWithAvailability(s Styles, amount, percent float64, text string
 	if amount < 0 {
 		glyph, direction = "↓ ", -1
 	}
-	if !percentAvailable && s.marketColor != nil {
-		return s.TextPrice(0, glyph+text)
+	if !percentAvailable && marketColor != nil {
+		return textPrice(0, glyph+text)
 	}
 	if math.IsNaN(percent) || math.IsInf(percent, 0) || percent == 0 {
-		if s.marketColor != nil {
-			return s.TextPrice(0, glyph+text)
+		if marketColor != nil {
+			return textPrice(0, glyph+text)
 		}
 		percent = 0
 		style := s.Gain
@@ -190,7 +219,7 @@ func FormatChangeWithAvailability(s Styles, amount, percent float64, text string
 		}
 		return style.Render(glyph + text)
 	}
-	return s.TextPrice(math.Abs(percent)*direction, glyph+text)
+	return textPrice(math.Abs(percent)*direction, glyph+text)
 }
 
 func (s Styles) Flash(direction, frame int) lipgloss.Style {

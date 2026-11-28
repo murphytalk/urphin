@@ -121,24 +121,28 @@ func TestLoadConfigKeepDaysPresence(t *testing.T) {
 }
 
 func TestLoadMarketMoveSettings(t *testing.T) {
-	cfg, err := LoadConfig(writeCfg(t, "app:\n  market-move-cap-percent: 7.5\n  market-move-curve: sqrt\n"))
+	cfg, err := LoadConfig(writeCfg(t, "app:\n  market-move-value-cap-percent: 10\n  market-move-daily-cap-percent: 1\n  market-move-curve: sqrt\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.App.MarketMoveCapPercent == nil || *cfg.App.MarketMoveCapPercent != 7.5 || cfg.App.MarketMoveCurve != "sqrt" {
+	if cfg.App.MarketMoveValueCapPercent == nil || *cfg.App.MarketMoveValueCapPercent != 10 || cfg.App.MarketMoveDailyCapPercent == nil || *cfg.App.MarketMoveDailyCapPercent != 1 || cfg.App.MarketMoveCurve != "sqrt" {
 		t.Fatalf("market move settings = %+v", cfg.App)
 	}
 	cfg, err = LoadConfig(writeCfg(t, "app: {}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.App.MarketMoveCapPercent != nil || cfg.App.MarketMoveCurve != "" {
+	if cfg.App.MarketMoveValueCapPercent != nil || cfg.App.MarketMoveDailyCapPercent != nil || cfg.App.MarketMoveCurve != "" {
 		t.Fatalf("unexpected defaults: %+v", cfg.App)
+	}
+	cfg, err = LoadConfig(writeCfg(t, "app:\n  market-move-cap-percent: 7.5\n"))
+	if err != nil || cfg.App.MarketMoveValueCapPercent != nil || cfg.App.MarketMoveDailyCapPercent != nil {
+		t.Fatalf("removed legacy cap unexpectedly affected settings: %+v, %v", cfg.App, err)
 	}
 }
 
 func TestLoadConfigRejectsInvalidMarketMoveScalars(t *testing.T) {
-	for _, body := range []string{"app:\n  market-move-cap-percent: nope\n", "app:\n  market-move-curve: [linear]\n"} {
+	for _, body := range []string{"app:\n  market-move-value-cap-percent: nope\n", "app:\n  market-move-daily-cap-percent: nope\n", "app:\n  market-move-curve: [linear]\n"} {
 		if _, err := LoadConfig(writeCfg(t, body)); err == nil {
 			t.Fatalf("accepted invalid market move scalar: %s", body)
 		}

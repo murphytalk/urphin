@@ -32,6 +32,9 @@ func TestMarketStylesIgnoreUIPriceDirectionAndNeutralizeUnavailablePercent(t *te
 	if !theme.NonemptyNoColor() && green.TextPrice(2, "up") == green.TextPrice(-2, "down") {
 		t.Fatal("market directions use same endpoint")
 	}
+	if !theme.NonemptyNoColor() && green.TextPrice(.5, "same") == green.TextValuePrice(.5, "same") {
+		t.Fatal("daily and value changes used same cap")
+	}
 	got := theme.FormatChangeWithAvailability(green, 1, 99, "1.00 (N/A)", false)
 	want := green.TextPrice(0, "↑ 1.00 (N/A)")
 	if got != want {

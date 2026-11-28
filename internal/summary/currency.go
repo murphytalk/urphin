@@ -135,9 +135,9 @@ func (m *Model) currencyGridLines(percent bool) ([]string, bool) {
 			row.amounts[0] += m.styles.TextLabel(" ("+s.BaseCurrency+" ") + baseValue + m.styles.TextLabel(")")
 		}
 		row.changes = [3]string{
-			m.currencyChange(s.DayChange, s.ValueUnavailable || s.DayChangeUnavailable, true, percent),
-			m.currencyChange(s.VWAPChange, s.ValueUnavailable || s.ChangeUnavailable, s.VWAPCost > 0, percent),
-			m.currencyChange(s.AvgCostChange, s.ValueUnavailable || s.ChangeUnavailable, s.AvgCost > 0, percent),
+			m.currencyChange(s.DayChange, s.ValueUnavailable || s.DayChangeUnavailable, true, percent, false),
+			m.currencyChange(s.VWAPChange, s.ValueUnavailable || s.ChangeUnavailable, s.VWAPCost > 0, percent, true),
+			m.currencyChange(s.AvgCostChange, s.ValueUnavailable || s.ChangeUnavailable, s.AvgCost > 0, percent, true),
 		}
 		underline := ansi.NewStyle().Underline(true)
 		row.labels[2], row.amounts[2] = underline.Styled(row.labels[2]), underline.Styled(row.amounts[2])
@@ -264,7 +264,7 @@ func (m *Model) currencyLineParts(s CurrencySummary, metric int, compact, percen
 			prefix:       m.styles.Accent.Render(currency) + m.styles.TextLabel(" • "+valueLabel),
 			amount:       value,
 			changePrefix: m.styles.TextLabel(" • " + dayLabel),
-			change:       m.currencyChange(s.DayChange, s.ValueUnavailable || s.DayChangeUnavailable, true, percent),
+			change:       m.currencyChange(s.DayChange, s.ValueUnavailable || s.DayChangeUnavailable, true, percent, false),
 		}
 	}
 	cost, change, costUnavailable := s.VWAPCost, s.VWAPChange, s.VWAPCostUnavailable
@@ -294,11 +294,11 @@ func (m *Model) currencyLineParts(s CurrencySummary, metric int, compact, percen
 		prefix:       prefix,
 		amount:       amount,
 		changePrefix: m.styles.TextLabel(" • " + changeLabel),
-		change:       m.currencyChange(change, s.ValueUnavailable || s.ChangeUnavailable, cost > 0, percent),
+		change:       m.currencyChange(change, s.ValueUnavailable || s.ChangeUnavailable, cost > 0, percent, true),
 	}
 }
 
-func (m *Model) currencyChange(change c.PositionChange, unavailable, validBasis, percent bool) string {
+func (m *Model) currencyChange(change c.PositionChange, unavailable, validBasis, percent, valueChange bool) string {
 	if unavailable {
 		return m.styles.TextLabel("N/A")
 	}
@@ -309,6 +309,9 @@ func (m *Model) currencyChange(change c.PositionChange, unavailable, validBasis,
 		} else {
 			text += " (N/A)"
 		}
+	}
+	if valueChange {
+		return theme.FormatValueChangeWithAvailability(m.styles, change.Amount, change.Percent, text, validBasis)
 	}
 	return theme.FormatChangeWithAvailability(m.styles, change.Amount, change.Percent, text, validBasis)
 }

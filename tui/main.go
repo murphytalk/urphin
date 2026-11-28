@@ -187,7 +187,11 @@ func run() (code int) {
 		fmt.Fprintln(os.Stderr, cfgErr)
 		return 1
 	}
-	if _, err := marketmove.New(marketmove.Config{CapPercent: ctx.Cfg.App.MarketMoveCapPercent, Curve: ctx.Cfg.App.MarketMoveCurve}); err != nil {
+	if _, err := marketmove.New(marketmove.Config{
+		ValueCapPercent: ctx.Cfg.App.MarketMoveValueCapPercent,
+		DailyCapPercent: ctx.Cfg.App.MarketMoveDailyCapPercent,
+		Curve:           ctx.Cfg.App.MarketMoveCurve,
+	}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
