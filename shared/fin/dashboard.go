@@ -12,6 +12,7 @@ type DashboardHolding struct {
 	SectorWeights                           map[string]float64
 	Symbol, Currency, QuoteCurrency, Sector string
 	Shares, Price, PreviousClose            float64
+	AvgCost                                 float64
 	HasPreviousClose                        bool
 	CurrencyMismatch                        bool
 	UnavailableReason                       string
@@ -22,15 +23,18 @@ type DashboardValue struct {
 	Shares, Price                     float64
 	Native, Base, Exposure            float64
 	DayChange, DayBasis               float64
+	CostChange, CostBasis, CostReturn float64
 	Status                            string
 	NativeAvailable                   bool
 	BaseAvailable, DayChangeAvailable bool
+	CostChangeAvailable               bool
 }
 
 type DashboardSector struct {
-	Name, DailyChangeLabel string
-	Exposure, DailyChange  float64
-	DailyChangeAvailable   bool
+	Name, DailyChangeLabel                    string
+	Exposure, DailyChange                     float64
+	CostChange, CostReturn                    float64
+	DailyChangeAvailable, CostChangeAvailable bool
 }
 
 type Dashboard struct {
@@ -51,6 +55,9 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 	sectorDenominators := make(map[string]float64)
 	sectorNumerators := make(map[string]float64)
 	sectorUnavailable := make(map[string]bool)
+	costSectorNumerators := make(map[string]float64)
+	costSectorDenominators := make(map[string]float64)
+	costSectorUnavailable := make(map[string]bool)
 	allocations := make([]map[string]float64, 0, len(holdings))
 	for _, h := range holdings {
 		if h.Shares == 0 && h.UnavailableReason == "" {
@@ -105,6 +112,16 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			row.DayBasis = math.Abs(h.Shares * h.PreviousClose * rate)
 			row.DayChangeAvailable = finiteDashboard(row.DayChange) && finiteDashboard(row.DayBasis) && row.DayBasis > 0
 		}
+		row.CostChangeAvailable = finiteDashboard(h.AvgCost) && h.AvgCost > 0
+		if row.CostChangeAvailable {
+			row.CostBasis = h.Shares * h.AvgCost * rate
+			row.CostChange = row.Base - row.CostBasis
+			row.CostChangeAvailable = finiteDashboard(row.CostBasis) && row.CostBasis > 0 && finiteDashboard(row.CostChange)
+			if row.CostChangeAvailable {
+				row.CostReturn = row.CostChange / row.CostBasis * 100
+				row.CostChangeAvailable = finiteDashboard(row.CostReturn)
+			}
+		}
 		exposure := math.Abs(row.Base)
 		if exposure > 0 {
 			for name, weight := range weights {
@@ -115,6 +132,12 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 				} else {
 					sectorUnavailable[name] = true
 				}
+				if row.CostChangeAvailable {
+					costSectorNumerators[name] += row.CostChange * weight
+					costSectorDenominators[name] += row.CostBasis * weight
+				} else {
+					costSectorUnavailable[name] = true
+				}
 			}
 		}
 		d.Rows = append(d.Rows, row)
@@ -123,6 +146,7 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 		if !row.BaseAvailable {
 			for name := range allocations[i] {
 				sectorUnavailable[name] = true
+				costSectorUnavailable[name] = true
 			}
 			continue
 		}
@@ -155,6 +179,14 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			sector.DailyChangeLabel = "available"
 		} else {
 			sector.DailyChangeLabel = "Daily change unavailable"
+		}
+		costBasis := costSectorDenominators[name]
+		if !costSectorUnavailable[name] && costBasis > 0 && finiteDashboard(costBasis) {
+			costChange := costSectorNumerators[name]
+			costReturn := costChange / costBasis * 100
+			if finiteDashboard(costChange) && finiteDashboard(costReturn) {
+				sector.CostChange, sector.CostReturn, sector.CostChangeAvailable = costChange, costReturn, true
+			}
 		}
 		d.Sectors = append(d.Sectors, sector)
 	}

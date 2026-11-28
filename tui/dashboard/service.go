@@ -178,8 +178,7 @@ type performanceKey struct{ Label, Color string }
 
 type dashboardSector struct {
 	fin.DashboardSector
-	Color     string `json:"color"`
-	TextColor string `json:"text_color"`
+	Color, TextColor, CostColor, CostTextColor string
 }
 
 func luminance(hex string) float64 {
@@ -220,7 +219,7 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 		}
 		position, q := snapshot.Positions[symbol], snapshot.Quotes[symbol]
 		holding := fin.DashboardHolding{Symbol: symbol, Shares: position.Shares,
-			Currency: position.Ccy, QuoteCurrency: q.Currency.FromCurrencyCode,
+			Currency: position.Ccy, AvgCost: position.AvgCost, QuoteCurrency: q.Currency.FromCurrencyCode,
 			Price: q.QuotePrice.Price, PreviousClose: q.QuotePrice.PricePrevClose,
 			HasPreviousClose: q.QuotePrice.PricePrevClose > 0,
 			SectorWeights:    snapshot.SectorWeightsByTicker[symbol]}
@@ -241,11 +240,20 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 			percent = sector.DailyChange
 		}
 		fill := s.market.ColorDaily(percent, "#263342")
+		costPercent := math.NaN()
+		if sector.CostChangeAvailable {
+			costPercent = sector.CostReturn
+		}
+		costFill := s.market.ColorDaily(costPercent, "#263342")
 		textColor := "#ffffff"
 		if luminance(fill) > 0.179 {
 			textColor = "#000000"
 		}
-		sectors = append(sectors, dashboardSector{DashboardSector: sector, Color: fill, TextColor: textColor})
+		costTextColor := "#ffffff"
+		if luminance(costFill) > 0.179 {
+			costTextColor = "#000000"
+		}
+		sectors = append(sectors, dashboardSector{DashboardSector: sector, Color: fill, TextColor: textColor, CostColor: costFill, CostTextColor: costTextColor})
 	}
 	neutral := s.market.ColorDaily(math.NaN(), "#263342")
 	key := []performanceKey{{"Down", s.market.ColorDaily(-s.market.DailyCapPercent(), "#263342")}, {"Flat", neutral}, {"Up", s.market.ColorDaily(s.market.DailyCapPercent(), "#263342")}, {"Unavailable", neutral}}
@@ -282,7 +290,7 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 	v.NativeGross, v.NativeNet = currencyAmounts(nativeGross), currencyAmounts(nativeNet)
 	chartSectors := make([]map[string]any, 0, len(sectors))
 	for _, sector := range sectors {
-		chartSectors = append(chartSectors, map[string]any{"name": sector.Name, "exposure": sector.Exposure, "change": sector.DailyChange, "available": sector.DailyChangeAvailable, "color": sector.Color, "text_color": sector.TextColor})
+		chartSectors = append(chartSectors, map[string]any{"name": sector.Name, "exposure": sector.Exposure, "change": sector.DailyChange, "available": sector.DailyChangeAvailable, "color": sector.Color, "text_color": sector.TextColor, "cost_change": sector.CostChange, "cost_return": sector.CostReturn, "cost_available": sector.CostChangeAvailable, "cost_color": sector.CostColor, "cost_text_color": sector.CostTextColor})
 	}
 	names := make([]string, 0, len(snapshot.Lists))
 	for _, list := range snapshot.Lists {
