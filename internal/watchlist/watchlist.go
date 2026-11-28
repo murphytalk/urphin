@@ -184,8 +184,8 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 func (m *Model) updateBadges() {
 	maxUp, maxDown := 0.0, 0.0
 	for _, asset := range m.assets {
-		p, ok := badgeChangePercent(asset)
-		if !ok || math.Abs(p) <= 0.05 {
+		p := asset.QuotePrice.ChangePercent
+		if asset.QuoteUnavailable || math.IsNaN(p) || math.IsInf(p, 0) || math.Abs(p) <= 0.05 {
 			continue
 		}
 		if p > maxUp {
@@ -197,8 +197,8 @@ func (m *Model) updateBadges() {
 	}
 	for _, asset := range m.assets {
 		badge := ""
-		p, ok := badgeChangePercent(asset)
-		if ok {
+		p := asset.QuotePrice.ChangePercent
+		if !asset.QuoteUnavailable && !math.IsNaN(p) && !math.IsInf(p, 0) {
 			if maxUp > 0 && p == maxUp {
 				badge = "▲ top"
 			}
@@ -210,14 +210,6 @@ func (m *Model) updateBadges() {
 			row.SetBadge(badge)
 		}
 	}
-}
-
-func badgeChangePercent(asset *c.Asset) (float64, bool) {
-	change, percent := asset.QuotePrice.Change, asset.QuotePrice.ChangePercent
-	if asset.QuoteUnavailable || math.IsNaN(change) || math.IsInf(change, 0) || change == 0 || math.IsNaN(percent) || math.IsInf(percent, 0) {
-		return 0, false
-	}
-	return math.Copysign(math.Abs(percent), change), true
 }
 
 func (m *Model) SetStyles(styles theme.Styles) {
