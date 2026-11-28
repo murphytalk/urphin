@@ -126,7 +126,10 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	app.Watchlists = snapshot.Lists
 	lists := snapshot.Lists
 	if app.Dashboard == nil {
-		app.Dashboard = dashboard.New(ctx, service, app.Settings.BaseCurrency, marketResolver)
+		app.Dashboard, err = dashboard.New(ctx, service, app.Settings.BaseCurrency, marketResolver)
+		if err != nil {
+			return nil, err
+		}
 	}
 	fxPairs := make([]string, 0, len(fxPairConfigs))
 	fxPairSet := make(map[string]struct{}, len(fxPairConfigs))
