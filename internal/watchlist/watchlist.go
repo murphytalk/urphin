@@ -2,6 +2,7 @@ package watchlist
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -107,6 +108,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 		m.rowsBySymbol = rowsBySymbol
 		m.assets = assets
 		m.assetsBySymbol = assetsBySymbol
+		m.updateBadges()
 
 		m.resizeRows()
 		return m, tea.Batch(cmds...)
@@ -129,6 +131,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 			m.assets[i] = m.assetsBySymbol[asset.Symbol]
 		}
 		m.assets = m.sorter(m.assets)
+		m.updateBadges()
 		for i, asset := range m.assets {
 			m.rows[i] = m.rowsBySymbol[asset.Symbol]
 		}
@@ -176,6 +179,44 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+func (m *Model) updateBadges() {
+	maxUp, maxDown := 0.0, 0.0
+	for _, asset := range m.assets {
+		p := asset.QuotePrice.ChangePercent
+		if asset.QuoteUnavailable || math.IsNaN(p) || math.IsInf(p, 0) || math.Abs(p) <= 0.05 {
+			continue
+		}
+		if p > maxUp {
+			maxUp = p
+		}
+		if p < maxDown {
+			maxDown = p
+		}
+	}
+	for _, asset := range m.assets {
+		badge := ""
+		p := asset.QuotePrice.ChangePercent
+		if !asset.QuoteUnavailable && !math.IsNaN(p) && !math.IsInf(p, 0) {
+			if maxUp > 0 && p == maxUp {
+				badge = "▲ top"
+			}
+			if maxDown < 0 && p == maxDown {
+				badge = "▼ top"
+			}
+		}
+		if row := m.rowsBySymbol[asset.Symbol]; row != nil {
+			row.SetBadge(badge)
+		}
+	}
+}
+
+func (m *Model) SetStyles(styles theme.Styles) {
+	m.config.Styles = styles
+	for _, r := range m.rows {
+		r.SetStyles(styles)
+	}
 }
 
 // View rendering hook for bubbletea

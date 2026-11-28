@@ -55,6 +55,7 @@ type Config struct {
 	ExtraInfoFundamentals bool
 	Styles                theme.Styles
 	Asset                 *c.Asset
+	Badge                 string
 }
 
 type UpdateAssetMsg *c.Asset
@@ -98,6 +99,12 @@ func New(config Config) *Model {
 // Init initializes the watchlist row
 func (m *Model) Init() tea.Cmd {
 	return nil
+}
+
+func (m *Model) SetBadge(badge string) { m.config.Badge = badge }
+func (m *Model) SetStyles(styles theme.Styles) {
+	m.config.Styles = styles
+	m.priceStyle = styles.Flash(m.priceChangeDirection, m.frame)
 }
 
 func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
@@ -211,7 +218,7 @@ func (m *Model) buildCells() []grid.Cell {
 	if !m.config.ExtraInfoFundamentals && !m.config.ShowPositions {
 
 		return []grid.Cell{
-			{Text: textName(m.config.Asset, m.config.Styles)},
+			{Text: textName(m.config.Asset, m.config.Styles, m.config.Badge)},
 			{Text: textMarketState(m.config.Asset, m.config.Styles), Width: WidthMarketState, Align: grid.Right},
 			{Text: textQuote(m.config.Asset, m.config.Styles, m.priceStyle, m.priceNoChangeSegment, m.priceChangeSegment), Width: m.cellWidths.WidthQuote, Align: grid.Right},
 		}
@@ -219,7 +226,7 @@ func (m *Model) buildCells() []grid.Cell {
 	}
 
 	cellName := []grid.Cell{
-		{Text: textName(m.config.Asset, m.config.Styles), Width: WidthName},
+		{Text: textName(m.config.Asset, m.config.Styles, m.config.Badge), Width: m.nameWidth()},
 		{Text: ""},
 		{Text: textMarketState(m.config.Asset, m.config.Styles), Width: WidthMarketState, Align: grid.Right},
 	}
@@ -227,7 +234,7 @@ func (m *Model) buildCells() []grid.Cell {
 	cells := []grid.Cell{
 		{Text: textQuote(m.config.Asset, m.config.Styles, m.priceStyle, m.priceNoChangeSegment, m.priceChangeSegment), Width: m.cellWidths.WidthQuote, Align: grid.Right},
 	}
-	widthMinTerm := WidthName + WidthMarketState + m.cellWidths.WidthQuote + (3 * WidthGutter)
+	widthMinTerm := m.nameWidth() + WidthMarketState + m.cellWidths.WidthQuote + (3 * WidthGutter)
 
 	if m.config.ShowPositions {
 		labelWidth := max(m.cellWidths.WidthPositionExtendedLabels, lipgloss.Width(PositionExtendedLabels))
@@ -312,10 +319,21 @@ func (m *Model) buildCells() []grid.Cell {
 
 }
 
-func textName(asset *c.Asset, styles theme.Styles) string {
+func (m *Model) nameWidth() int {
+	return max(WidthName, lipgloss.Width(m.config.Asset.Symbol)+lipgloss.Width(m.config.Badge)+2)
+}
+
+func textName(asset *c.Asset, styles theme.Styles, badges ...string) string {
+	badge := ""
+	if len(badges) > 0 {
+		badge = badges[0]
+	}
 	symbol := styles.TextBold(asset.Symbol)
 	if asset.PositionError {
 		symbol = styles.Error.Render("! " + asset.Symbol)
+	}
+	if badge != "" {
+		symbol += " " + styles.TextBold(badge)
 	}
 	return symbol +
 		"\n" +
@@ -360,7 +378,7 @@ func textPosition(asset *c.Asset, styles theme.Styles) string {
 		} else {
 			text += " (N/A)"
 		}
-		positionChange = theme.FormatChange(styles, change.Amount, change.Percent, text)
+		positionChange = theme.FormatChangeWithAvailability(styles, change.Amount, change.Percent, text, asset.Position.UnitCost*asset.Position.Quantity > 0)
 	}
 
 	return positionValue +

@@ -36,6 +36,8 @@ func NewModel(styles theme.Styles, fxPairs []string) *Model {
 	}
 }
 
+func (m *Model) SetStyles(styles theme.Styles) { m.styles = styles }
+
 // Init initializes the summary component
 func (m *Model) Init() tea.Cmd {
 	return nil

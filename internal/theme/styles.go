@@ -9,6 +9,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/lucasb-eyer/go-colorful"
+	"github.com/murphytalk/urphin/shared/marketmove"
 )
 
 type Styles struct {
@@ -24,6 +25,28 @@ type Styles struct {
 	gain, loss, gainDim, lossDim                   Color
 	textColor                                      Color
 	noColor                                        bool
+	marketColor                                    func(float64, string) string
+}
+
+func BuildMarketStyles(styles Styles, resolver marketmove.Resolver, dark bool) Styles {
+	neutral := "#666666"
+	if dark {
+		neutral = "#b8b8b8"
+	}
+	styles.textColor = Color(neutral)
+	styles.TextColor = lipgloss.Color(neutral)
+	styles.marketColor = func(percent float64, text string) string {
+		if styles.noColor {
+			return text
+		}
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.Color(percent, neutral))).Render(text)
+	}
+	styles.TextPrice = func(percent float64, text string) string { return styles.marketColor(percent, text) }
+	if !styles.noColor {
+		styles.Gain = lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.Color(resolver.CapPercent(), neutral)))
+		styles.Loss = lipgloss.NewStyle().Foreground(lipgloss.Color(resolver.Color(-resolver.CapPercent(), neutral)))
+	}
+	return styles
 }
 
 func BuildStyles(theme Theme, priceColors string) Styles {
@@ -130,9 +153,13 @@ func (s Styles) price(percent float64, text string) string {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(text)
 }
 
-func TextPrice(percent float64, text string, s Styles) string { return s.price(percent, text) }
+func TextPrice(percent float64, text string, s Styles) string { return s.TextPrice(percent, text) }
 
 func FormatChange(s Styles, amount, percent float64, text string) string {
+	return FormatChangeWithAvailability(s, amount, percent, text, true)
+}
+
+func FormatChangeWithAvailability(s Styles, amount, percent float64, text string, percentAvailable bool) string {
 	if math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return s.TextLabel("N/A")
 	}
@@ -143,7 +170,13 @@ func FormatChange(s Styles, amount, percent float64, text string) string {
 	if amount < 0 {
 		glyph, direction = "↓ ", -1
 	}
+	if !percentAvailable && s.marketColor != nil {
+		return s.TextPrice(0, glyph+text)
+	}
 	if math.IsNaN(percent) || math.IsInf(percent, 0) || percent == 0 {
+		if s.marketColor != nil {
+			return s.TextPrice(0, glyph+text)
+		}
 		percent = 0
 		style := s.Gain
 		if amount < 0 {
