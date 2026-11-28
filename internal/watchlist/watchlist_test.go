@@ -61,6 +61,28 @@ func TestWatchlistMeasuresBothCostsQuantityAndLabels(t *testing.T) {
 	}
 }
 
+func TestTopMoverBadgesTrackExactTiedExtremesAndUpdates(t *testing.T) {
+	m := NewModel(Config{Styles: watchlistStyles()})
+	m.Update(SetAssetsMsg{
+		{Symbol: "UP1", QuotePrice: c.QuotePrice{ChangePercent: 2}},
+		{Symbol: "UP2", QuotePrice: c.QuotePrice{ChangePercent: 2}},
+		{Symbol: "DOWN", QuotePrice: c.QuotePrice{ChangePercent: -3}},
+		{Symbol: "FLAT", QuotePrice: c.QuotePrice{ChangePercent: .05}},
+	})
+	for _, symbol := range []string{"UP1", "UP2"} {
+		if !strings.Contains(m.rowsBySymbol[symbol].View(), "▲ top") {
+			t.Fatalf("%s missing tied leader badge", symbol)
+		}
+	}
+	if !strings.Contains(m.rowsBySymbol["DOWN"].View(), "▼ top") {
+		t.Fatal("down leader missing badge")
+	}
+	m.Update(UpdateAssetsMsg{{Symbol: "DOWN", QuotePrice: c.QuotePrice{ChangePercent: -.05}}})
+	if strings.Contains(m.rowsBySymbol["DOWN"].View(), "▼ top") {
+		t.Fatal("stale down badge retained")
+	}
+}
+
 func TestWatchlistWidthUsesActualChangeAndWeightText(t *testing.T) {
 	asset := &c.Asset{
 		QuotePrice: c.QuotePrice{Price: 1, Change: -123456789, ChangePercent: -123456789},

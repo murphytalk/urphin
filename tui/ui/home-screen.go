@@ -25,8 +25,10 @@ import (
 	c "github.com/murphytalk/urphin/internal"
 	mktdata "github.com/murphytalk/urphin/internal/marketdata"
 	"github.com/murphytalk/urphin/internal/summary"
+	"github.com/murphytalk/urphin/internal/theme"
 	"github.com/murphytalk/urphin/internal/watchlist"
 	"github.com/murphytalk/urphin/internal/watchlist/row"
+	"github.com/murphytalk/urphin/shared/marketmove"
 	"github.com/murphytalk/urphin/shared/portfolio"
 	"github.com/murphytalk/urphin/tui/commands"
 	"github.com/murphytalk/urphin/tui/commands/registry"
@@ -49,6 +51,8 @@ type Model struct {
 	portfolio              *portfolio.Service
 	changed                <-chan struct{}
 	portfolioReady         bool
+	marketResolver         marketmove.Resolver
+	terminalDark           bool
 	selected               int
 	width, height          int
 	ready                  bool
@@ -105,8 +109,14 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 		return nil, errors.New("UI requires a data backend and settings")
 	}
 	var fxPairConfigs []string
+	marketConfig := marketmove.Config{}
 	if app.Cfg != nil {
 		fxPairConfigs = app.Cfg.App.FxPairs
+		marketConfig = marketmove.Config{CapPercent: app.Cfg.App.MarketMoveCapPercent, Curve: app.Cfg.App.MarketMoveCurve}
+	}
+	marketResolver, err := marketmove.New(marketConfig)
+	if err != nil {
+		return nil, err
 	}
 	service, err := portfolio.New(ctx, app.Db, fxPairConfigs)
 	if err != nil {
@@ -116,7 +126,7 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	app.Watchlists = snapshot.Lists
 	lists := snapshot.Lists
 	if app.Dashboard == nil {
-		app.Dashboard = dashboard.New(ctx, service, app.Settings.BaseCurrency)
+		app.Dashboard = dashboard.New(ctx, service, app.Settings.BaseCurrency, marketResolver)
 	}
 	fxPairs := make([]string, 0, len(fxPairConfigs))
 	fxPairSet := make(map[string]struct{}, len(fxPairConfigs))
@@ -149,14 +159,16 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	if len(lists) > 0 {
 		app.Settings.SelectedWatchlist = lists[selected].Name
 	}
+	marketStyles := theme.BuildMarketStyles(app.Styles, marketResolver, true)
 	m := &Model{
 		ctx: ctx, app: app, snapshot: snapshot, portfolio: service, changed: changed, fxPairs: fxPairs, selected: selected,
 		alert:    bubbleup.NewAlertModel(56, false, 6*time.Second).WithUnicodePrefix().WithAllowEscToClose().WithPosition(bubbleup.BottomRightPosition),
-		viewport: viewport.New(), summary: summary.NewModel(app.Styles, fxPairs), result: cmdview.NewModel(app.Styles),
+		viewport: viewport.New(), summary: summary.NewModel(marketStyles, fxPairs), result: cmdview.NewModel(app.Styles),
+		marketResolver: marketResolver, terminalDark: true,
 		watchlist: watchlist.NewModel(watchlist.Config{
 			Sort: app.Settings.Sort, Separate: app.Settings.Separate, ShowPositions: app.Settings.ShowPositions,
 			ExtraInfoExchange: app.Settings.ExtraInfoExchange, ExtraInfoFundamentals: app.Settings.ExtraInfoFundamentals,
-			Styles: app.Styles,
+			Styles: marketStyles,
 		}),
 	}
 	if app.Settings != nil && app.Settings.TableAlignment != "" {
@@ -233,7 +245,7 @@ func (m *Model) Init() tea.Cmd {
 	if !m.portfolioReady {
 		return cursor
 	}
-	return tea.Batch(cursor, m.waitForPortfolio())
+	return tea.Batch(cursor, m.waitForPortfolio(), func() tea.Msg { return tea.RequestBackgroundColor() })
 }
 
 func (m *Model) waitForPortfolio() tea.Cmd {
@@ -298,6 +310,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	var resultAlertCmd tea.Cmd
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		if !m.portfolioReady {
+			return m, nil
+		}
+		m.terminalDark = msg.IsDark()
+		styles := theme.BuildMarketStyles(m.app.Styles, m.marketResolver, m.terminalDark)
+		m.watchlist.SetStyles(styles)
+		m.summary.SetStyles(styles)
+		m.refreshContent()
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.width, m.height, m.ready = max(0, msg.Width), max(0, msg.Height), true
 		m.watchlist, _ = m.watchlist.Update(msg)

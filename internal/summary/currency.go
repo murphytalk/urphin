@@ -310,7 +310,7 @@ func (m *Model) currencyChange(change c.PositionChange, unavailable, validBasis,
 			text += " (N/A)"
 		}
 	}
-	return theme.FormatChange(m.styles, change.Amount, change.Percent, text)
+	return theme.FormatChangeWithAvailability(m.styles, change.Amount, change.Percent, text, validBasis)
 }
 
 func singleLine(text string) string {
