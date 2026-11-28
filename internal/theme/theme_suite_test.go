@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/lucasb-eyer/go-colorful"
 	"github.com/murphytalk/urphin/internal/theme"
+	"github.com/murphytalk/urphin/shared/marketmove"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -19,6 +20,23 @@ import (
 func TestTheme(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Theme Suite")
+}
+
+func TestMarketStylesIgnoreUIPriceDirectionAndNeutralizeUnavailablePercent(t *testing.T) {
+	resolver := marketmove.Default()
+	green := theme.BuildMarketStyles(theme.BuildStyles(theme.Default(), "green-up"), resolver, true, true)
+	red := theme.BuildMarketStyles(theme.BuildStyles(theme.Default(), "red-up"), resolver, true, true)
+	if green.TextPrice(2, "up") != red.TextPrice(2, "up") {
+		t.Fatal("market up color followed UI red-up setting")
+	}
+	if !theme.NonemptyNoColor() && green.TextPrice(2, "up") == green.TextPrice(-2, "down") {
+		t.Fatal("market directions use same endpoint")
+	}
+	got := theme.FormatChangeWithAvailability(green, 1, 99, "1.00 (N/A)", false)
+	want := green.TextPrice(0, "↑ 1.00 (N/A)")
+	if got != want {
+		t.Fatalf("unavailable percentage style = %q, want neutral %q", got, want)
+	}
 }
 
 var _ = Describe("theme loading and styles", func() {
