@@ -48,8 +48,8 @@ func TestDashboardBrowser(t *testing.T) {
 		{Name: "No quote", Tickers: []string{"UNPRICED"}},
 	}
 	holdings := []fin.DashboardHolding{
-		{Symbol: "LONG", Currency: "USD", Sector: "Tech", Shares: 2, Price: 10, PreviousClose: 8},
-		{Symbol: "SHORT", Currency: "EUR", Sector: "Energy", Shares: -2, Price: 10, PreviousClose: 12},
+		{Symbol: "LONG", Currency: "USD", Sector: "Tech", Shares: 2, Price: 100.4, PreviousClose: 100},
+		{Symbol: "SHORT", Currency: "EUR", Sector: "Energy", Shares: -2, Price: 99, PreviousClose: 100},
 		{Symbol: "BOND", Currency: "USD", Sector: "Bonds", Shares: 1, Price: 30, PreviousClose: 30},
 		{Symbol: "UNPRICED", Currency: "USD", Sector: "Unpriced", Shares: 1},
 	}
@@ -88,7 +88,9 @@ func TestDashboardBrowser(t *testing.T) {
 	mux.HandleFunc("POST /test/{action}", func(w http.ResponseWriter, r *http.Request) {
 		switch r.PathValue("action") {
 		case "quote":
-			f.applyQuote(c.QuoteUpdate{Symbol: "LONG", QuotePrice: &c.QuotePrice{Price: 13, PricePrevClose: 8}})
+			f.applyQuote(c.QuoteUpdate{Symbol: "LONG", QuotePrice: &c.QuotePrice{Price: 103, PricePrevClose: 100}})
+		case "extreme":
+			f.applyQuote(c.QuoteUpdate{Symbol: "SHORT", QuotePrice: &c.QuotePrice{Price: 105, PricePrevClose: 100}})
 		case "allocation":
 			f.mu.Lock()
 			f.snapshot.SectorWeightsByTicker = map[string]map[string]float64{"LONG": {"realestate": 1}}

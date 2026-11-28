@@ -781,3 +781,42 @@ func TestStoredSectorWeightsKeepYahooRowsAndUpdateSSE(t *testing.T) {
 		t.Fatalf("updated: %s", updated)
 	}
 }
+
+func TestSectorColorsUseFixedScaleAndReachChartJSON(t *testing.T) {
+	makeView := func(extra bool) (*Service, view) {
+		holdings := []fin.DashboardHolding{
+			{Symbol: "A", Currency: "USD", Sector: "Technology", Shares: 1, Price: 102, PreviousClose: 100},
+			{Symbol: "B", Currency: "USD", Sector: "Health", Shares: 1, Price: 98, PreviousClose: 100},
+		}
+		if extra {
+			holdings = append(holdings, fin.DashboardHolding{Symbol: "C", Currency: "USD", Sector: "Energy", Shares: 1, Price: 200, PreviousClose: 100})
+		}
+		s, _ := fixtureDashboard(t, nil, holdings, nil)
+		v, ok := s.snapshot(allScope)
+		if !ok {
+			t.Fatal("snapshot unavailable")
+		}
+		return s, v
+	}
+	_, ordinary := makeView(false)
+	_, withExtreme := makeView(true)
+	for _, name := range []string{"Technology", "Health"} {
+		var first, second string
+		for _, sector := range ordinary.Sectors {
+			if sector.Name == name {
+				first = sector.Color
+			}
+		}
+		for _, sector := range withExtreme.Sectors {
+			if sector.Name == name {
+				second = sector.Color
+			}
+		}
+		if first == "" || first != second {
+			t.Fatalf("%s color changed with membership: %q vs %q", name, first, second)
+		}
+		if !strings.Contains(string(ordinary.ChartJSON), `"color":"`+first+`"`) || !strings.Contains(string(ordinary.ChartJSON), `"text_color":"`) {
+			t.Fatalf("resolved colors missing from chart JSON: %s", ordinary.ChartJSON)
+		}
+	}
+}
