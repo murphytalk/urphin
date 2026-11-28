@@ -159,7 +159,7 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	if len(lists) > 0 {
 		app.Settings.SelectedWatchlist = lists[selected].Name
 	}
-	marketStyles := theme.BuildMarketStyles(app.Styles, marketResolver, true)
+	marketStyles := theme.BuildMarketStyles(app.Styles, marketResolver, true, false)
 	m := &Model{
 		ctx: ctx, app: app, snapshot: snapshot, portfolio: service, changed: changed, fxPairs: fxPairs, selected: selected,
 		alert:    bubbleup.NewAlertModel(56, false, 6*time.Second).WithUnicodePrefix().WithAllowEscToClose().WithPosition(bubbleup.BottomRightPosition),
@@ -315,7 +315,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.terminalDark = msg.IsDark()
-		styles := theme.BuildMarketStyles(m.app.Styles, m.marketResolver, m.terminalDark)
+		styles := theme.BuildMarketStyles(m.app.Styles, m.marketResolver, m.terminalDark, true)
 		m.watchlist.SetStyles(styles)
 		m.summary.SetStyles(styles)
 		m.refreshContent()
