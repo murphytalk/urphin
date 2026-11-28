@@ -22,10 +22,10 @@ func TestFixedScaleAndCurves(t *testing.T) {
 		}
 	}
 	linear, _ := New(Config{Curve: "linear"})
-	if got := linear.Color(2, "#263342"); got != "#558e55" {
+	if got := linear.Color(2, "#263342"); got != "#6eb86e" {
 		t.Fatalf("linear 2%% = %s", got)
 	}
-	if got := linear.Color(-2, "#263342"); got != "#8e5555" {
+	if got := linear.Color(-2, "#263342"); got != "#b86e6e" {
 		t.Fatalf("linear -2%% = %s", got)
 	}
 	if got := linear.Color(math.NaN(), "#263342"); got != "#263342" {
@@ -47,6 +47,20 @@ func TestTanhUsesDocumentedScale(t *testing.T) {
 		if got := intensity(test.percent, 5, "tanh"); math.Abs(got-test.intensity) > .001 {
 			t.Errorf("intensity(%v) = %.3f; want %.3f", test.percent, got, test.intensity)
 		}
+	}
+}
+
+func TestMovedColorsIgnoreRendererNeutralContext(t *testing.T) {
+	r := Default()
+	for _, percent := range []float64{-.4, -.05 - .01, .1, .4, 2, 3, 5} {
+		dark := r.Color(percent, "#b8b8b8")
+		web := r.Color(percent, "#263342")
+		if dark != web {
+			t.Errorf("%v%% color differs by renderer: TUI %s dashboard %s", percent, dark, web)
+		}
+	}
+	if r.Color(0, "#b8b8b8") == r.Color(0, "#263342") {
+		t.Error("flat neutral should retain renderer context")
 	}
 }
 
