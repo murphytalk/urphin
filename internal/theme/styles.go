@@ -28,10 +28,13 @@ type Styles struct {
 	marketColor                                    func(float64, string) string
 }
 
-func BuildMarketStyles(styles Styles, resolver marketmove.Resolver, dark bool) Styles {
-	neutral := "#666666"
-	if dark {
-		neutral = "#b8b8b8"
+func BuildMarketStyles(styles Styles, resolver marketmove.Resolver, dark bool, backgroundKnown ...bool) Styles {
+	neutral := "#888888"
+	if len(backgroundKnown) > 0 && backgroundKnown[0] {
+		neutral = "#666666"
+		if dark {
+			neutral = "#b8b8b8"
+		}
 	}
 	styles.textColor = Color(neutral)
 	styles.TextColor = lipgloss.Color(neutral)
