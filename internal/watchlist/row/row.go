@@ -333,7 +333,13 @@ func textName(asset *c.Asset, styles theme.Styles, badges ...string) string {
 		symbol = styles.Error.Render("! " + asset.Symbol)
 	}
 	if badge != "" {
-		symbol += " " + styles.TextBold(badge)
+		badgeText := styles.TextBold(badge)
+		if strings.HasPrefix(badge, "▲") {
+			badgeText = styles.Gain.Bold(true).Render(badge)
+		} else if strings.HasPrefix(badge, "▼") {
+			badgeText = styles.Loss.Bold(true).Render(badge)
+		}
+		symbol += " " + badgeText
 	}
 	return symbol +
 		"\n" +

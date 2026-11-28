@@ -13,6 +13,7 @@ import (
 	c "github.com/murphytalk/urphin/internal"
 	"github.com/murphytalk/urphin/internal/theme"
 	u "github.com/murphytalk/urphin/internal/util"
+	"github.com/murphytalk/urphin/shared/marketmove"
 )
 
 func rowStyles(colored bool) theme.Styles {
@@ -294,6 +295,20 @@ func TestBadgeExpandsNameColumnWithoutLosingPositionErrorMarker(t *testing.T) {
 	}
 	if got := ansi.Strip(textName(asset, rowStyles(false), "▲ top")); !strings.Contains(got, "! VERYLONGSYMBOL ▲ top") {
 		t.Fatalf("name lost marker or badge: %q", got)
+	}
+}
+
+func TestTopMoverBadgesUseMarketEndpointColors(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	styles := theme.BuildMarketStyles(theme.BuildStyles(theme.Default(), ""), marketmove.Default(), true, true)
+	asset := rowAsset()
+	got := textName(asset, styles, "▲ top")
+	if !strings.Contains(got, styles.Gain.Bold(true).Render("▲ top")) {
+		t.Fatalf("top badge missing maximum market gain style: %q", got)
+	}
+	got = textName(asset, styles, "▼ top")
+	if !strings.Contains(got, styles.Loss.Bold(true).Render("▼ top")) {
+		t.Fatalf("bottom badge missing maximum market loss style: %q", got)
 	}
 }
 
