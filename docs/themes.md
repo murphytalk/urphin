@@ -87,7 +87,9 @@ is no longer used. Intensity is `min(abs(change) / the relevant cap, 1)`, transf
 linear uses `x`, sqrt uses `sqrt(x)`, and tanh uses `tanh(1.5x)/tanh(1.5)`. Values
 at or below 0.05% use neutral color; larger values saturate at the configured
 cap. The dead zone affects color only: signed values and arrows remain visible.
-The watchlist marks positive and negative daily leaders with `▲ top` and `▼ top`.
+The watchlist marks daily leaders with `Daily Δ` and value/P&L leaders with
+`Value Δ`. Positive badges use green and negative badges use red at maximum
+market color intensity.
 Transient quote flashes still use full market endpoints to show latest-tick
 direction. Known amounts with unavailable percentages use neutral color. TUI
 neutral foreground adapts to the terminal background; if the terminal does not

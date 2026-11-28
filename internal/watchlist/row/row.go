@@ -47,6 +47,11 @@ type CellWidthsContainer struct {
 	WidthVolumeMarketCap        int
 }
 
+type Badge struct {
+	Text      string
+	Direction int
+}
+
 type Config struct {
 	ID                    int
 	Separate              bool
@@ -55,7 +60,7 @@ type Config struct {
 	ExtraInfoFundamentals bool
 	Styles                theme.Styles
 	Asset                 *c.Asset
-	Badge                 string
+	Badges                []Badge
 }
 
 type UpdateAssetMsg *c.Asset
@@ -101,7 +106,7 @@ func (m *Model) Init() tea.Cmd {
 	return nil
 }
 
-func (m *Model) SetBadge(badge string) { m.config.Badge = badge }
+func (m *Model) SetBadges(badges []Badge) { m.config.Badges = badges }
 func (m *Model) SetStyles(styles theme.Styles) {
 	m.config.Styles = styles
 	m.priceStyle = styles.Flash(m.priceChangeDirection, m.frame)
@@ -218,7 +223,7 @@ func (m *Model) buildCells() []grid.Cell {
 	if !m.config.ExtraInfoFundamentals && !m.config.ShowPositions {
 
 		return []grid.Cell{
-			{Text: textName(m.config.Asset, m.config.Styles, m.config.Badge)},
+			{Text: textName(m.config.Asset, m.config.Styles, m.config.Badges...)},
 			{Text: textMarketState(m.config.Asset, m.config.Styles), Width: WidthMarketState, Align: grid.Right},
 			{Text: textQuote(m.config.Asset, m.config.Styles, m.priceStyle, m.priceNoChangeSegment, m.priceChangeSegment), Width: m.cellWidths.WidthQuote, Align: grid.Right},
 		}
@@ -226,7 +231,7 @@ func (m *Model) buildCells() []grid.Cell {
 	}
 
 	cellName := []grid.Cell{
-		{Text: textName(m.config.Asset, m.config.Styles, m.config.Badge), Width: m.nameWidth()},
+		{Text: textName(m.config.Asset, m.config.Styles, m.config.Badges...), Width: m.nameWidth()},
 		{Text: ""},
 		{Text: textMarketState(m.config.Asset, m.config.Styles), Width: WidthMarketState, Align: grid.Right},
 	}
@@ -320,26 +325,33 @@ func (m *Model) buildCells() []grid.Cell {
 }
 
 func (m *Model) nameWidth() int {
-	return max(WidthName, lipgloss.Width(m.config.Asset.Symbol)+lipgloss.Width(m.config.Badge)+2)
+	width := lipgloss.Width(m.config.Asset.Symbol)
+	if m.config.Asset.PositionError {
+		width += lipgloss.Width("! ")
+	}
+	for _, badge := range m.config.Badges {
+		width += lipgloss.Width(badge.Text) + 1
+	}
+	return max(WidthName, width)
 }
 
-func textName(asset *c.Asset, styles theme.Styles, badges ...string) string {
-	badge := ""
-	if len(badges) > 0 {
-		badge = badges[0]
-	}
+func textName(asset *c.Asset, styles theme.Styles, badges ...Badge) string {
 	symbol := styles.TextBold(asset.Symbol)
 	if asset.PositionError {
 		symbol = styles.Error.Render("! " + asset.Symbol)
 	}
-	if badge != "" {
-		badgeText := styles.TextBold(badge)
-		if strings.HasPrefix(badge, "▲") {
-			badgeText = styles.Gain.Bold(true).Render(badge)
-		} else if strings.HasPrefix(badge, "▼") {
-			badgeText = styles.Loss.Bold(true).Render(badge)
+	if len(badges) > 0 {
+		texts := make([]string, 0, len(badges))
+		for _, badge := range badges {
+			badgeText := styles.TextBold(badge.Text)
+			if badge.Direction > 0 {
+				badgeText = styles.Gain.Bold(true).Render(badge.Text)
+			} else if badge.Direction < 0 {
+				badgeText = styles.Loss.Bold(true).Render(badge.Text)
+			}
+			texts = append(texts, badgeText)
 		}
-		symbol += " " + badgeText
+		symbol += " " + strings.Join(texts, " ")
 	}
 	return symbol +
 		"\n" +

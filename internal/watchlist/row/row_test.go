@@ -289,11 +289,12 @@ func TestBadgeExpandsNameColumnWithoutLosingPositionErrorMarker(t *testing.T) {
 	asset := rowAsset()
 	asset.Symbol = "VERYLONGSYMBOL"
 	asset.PositionError = true
-	m := New(Config{Asset: asset, Styles: rowStyles(false), Badge: "▲ top"})
-	if got, want := m.nameWidth(), lipgloss.Width(asset.Symbol)+lipgloss.Width("▲ top")+2; got < want {
+	badges := []Badge{{Text: "Daily Δ", Direction: 1}, {Text: "Value Δ", Direction: -1}}
+	m := New(Config{Asset: asset, Styles: rowStyles(false), Badges: badges})
+	if got, want := m.nameWidth(), lipgloss.Width("! ")+lipgloss.Width(asset.Symbol)+lipgloss.Width("Daily Δ")+lipgloss.Width("Value Δ")+2; got < want {
 		t.Fatalf("name width %d < badge content %d", got, want)
 	}
-	if got := ansi.Strip(textName(asset, rowStyles(false), "▲ top")); !strings.Contains(got, "! VERYLONGSYMBOL ▲ top") {
+	if got := ansi.Strip(textName(asset, rowStyles(false), badges...)); !strings.Contains(got, "! VERYLONGSYMBOL Daily Δ Value Δ") {
 		t.Fatalf("name lost marker or badge: %q", got)
 	}
 }
@@ -302,12 +303,12 @@ func TestTopMoverBadgesUseMarketEndpointColors(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	styles := theme.BuildMarketStyles(theme.BuildStyles(theme.Default(), ""), marketmove.Default(), true, true)
 	asset := rowAsset()
-	got := textName(asset, styles, "▲ top")
-	if !strings.Contains(got, styles.Gain.Bold(true).Render("▲ top")) {
+	got := textName(asset, styles, Badge{Text: "Daily Δ", Direction: 1})
+	if !strings.Contains(got, styles.Gain.Bold(true).Render("Daily Δ")) {
 		t.Fatalf("top badge missing maximum market gain style: %q", got)
 	}
-	got = textName(asset, styles, "▼ top")
-	if !strings.Contains(got, styles.Loss.Bold(true).Render("▼ top")) {
+	got = textName(asset, styles, Badge{Text: "Value Δ", Direction: -1})
+	if !strings.Contains(got, styles.Loss.Bold(true).Render("Value Δ")) {
 		t.Fatalf("bottom badge missing maximum market loss style: %q", got)
 	}
 }
