@@ -2,6 +2,7 @@
   const palette = window.d3?.schemeTableau10 ?? ['#58d6c2', '#8b9cff', '#f0ad68', '#d98ab7', '#76c4e2', '#a7cf71', '#d78276', '#b19be0', '#e0cb75', '#78c7ab'];
   const formatMoney = value => value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const formatPercent = value => `${value.toLocaleString(undefined, {maximumFractionDigits: 1})}%`;
+  let sectorMetric = 'daily';
 
   function drawHoldings(data) {
     const node = document.querySelector('#holdings-chart');
@@ -53,9 +54,13 @@
     tiles.append('rect').attr('class', 'sector-tile')
       .attr('width', item => item.x1 - item.x0)
       .attr('height', item => item.y1 - item.y0)
-      .attr('fill', item => sectorColor(item.data));
+      .attr('fill', item => sectorMetric === 'cost' ? item.data.cost_color || '#344153' : sectorColor(item.data));
     tiles.append('title').text(item => {
-      const change = item.data.available ? `${item.data.change > 0 ? '+' : ''}${item.data.change.toFixed(2)}%` : 'Daily change unavailable';
+      const available = sectorMetric === 'cost' ? item.data.cost_available : item.data.available;
+      const value = sectorMetric === 'cost' ? item.data.cost_change : item.data.change;
+      const change = available
+        ? sectorMetric === 'cost' ? `${value > 0 ? '+' : ''}${formatMoney(value)} ${data.base}` : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
+        : sectorMetric === 'cost' ? 'Gain vs. cost unavailable' : 'Daily change unavailable';
       return `${item.data.name}: ${change}, ${formatPercent(item.data.exposure)} exposure`;
     });
     tiles.filter(item => item.x1 - item.x0 > 105 && item.y1 - item.y0 > 56).each(function (item) {
@@ -63,10 +68,14 @@
       const maxChars = Math.max(8, Math.floor((item.x1 - item.x0 - 18) / 7));
       const name = item.data.name.length > maxChars ? `${item.data.name.slice(0, maxChars - 1)}…` : item.data.name;
       group.append('text').attr('class', 'sector-label').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 24).text(name);
-      const details = item.data.available
-        ? `${item.data.change > 0 ? '+' : ''}${item.data.change.toFixed(2)}%  ·  ${formatPercent(item.data.exposure)}`
+      const available = sectorMetric === 'cost' ? item.data.cost_available : item.data.available;
+      const value = sectorMetric === 'cost' ? item.data.cost_change : item.data.change;
+      const details = available
+        ? `${sectorMetric === 'cost' ? `${value > 0 ? '+' : ''}${formatMoney(value)} ${data.base}` : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`}  ·  ${formatPercent(item.data.exposure)}`
         : `Unavailable  ·  ${formatPercent(item.data.exposure)}`;
-      group.append('text').attr('class', 'sector-subtitle').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 43).text(details);
+      const textColor = sectorMetric === 'cost' ? item.data.cost_text_color : item.data.text_color;
+      group.selectAll('text').attr('fill', textColor || '#fff');
+      group.append('text').attr('class', 'sector-subtitle').attr('fill', textColor || '#fff').attr('x', 12).attr('y', 43).text(details);
     });
   }
 
@@ -85,6 +94,30 @@
     if (!data || !window.d3) return;
     drawHoldings(data);
     drawSectors(data);
+  }
+
+  function updateSectorMetric() {
+    const panel = document.querySelector('.sector-panel');
+    const data = readData();
+    if (!panel || !data) return;
+    const isCost = sectorMetric === 'cost';
+    const chart = panel.querySelector('#sector-chart');
+    chart.setAttribute('aria-label', isCost ? 'Sector gain versus cost treemap' : 'Sector daily performance treemap');
+    panel.querySelector('[data-scale-label]').textContent = isCost
+      ? 'Color scale uses return vs. cost'
+      : 'Daily scale';
+    panel.querySelector('[data-sector-note]').textContent = isCost
+      ? 'Tile area shows gross exposure. Values show unrealized gain or loss in ' + data.base + '; colors show return versus cost.'
+      : 'Tile area shows gross exposure. Daily change uses current quantities and FX.';
+    panel.querySelectorAll('.sector-row').forEach(row => {
+      const color = row.dataset[isCost ? 'costColor' : 'dailyColor'];
+      row.querySelector('strong').textContent = row.dataset[isCost ? 'cost' : 'daily'];
+      row.querySelector('strong').style.color = color;
+      row.querySelector('.sector-swatch').style.background = color;
+    });
+    const selector = document.querySelector(`input[name="sector-metric"][value="${sectorMetric}"]`);
+    if (selector) selector.checked = true;
+    renderCharts();
   }
 
   let active;
@@ -131,7 +164,7 @@
     else url.searchParams.set('scope', data.scope);
     url.searchParams.delete('refresh');
     if (url.href !== location.href) history.replaceState(history.state, '', url);
-    renderCharts();
+    updateSectorMetric();
     if (!window.EventSource) return;
 
     if (active?.url === data.stream) {
@@ -171,6 +204,10 @@
   document.addEventListener('htmx:afterSwap', updateDashboard);
   document.addEventListener('change', event => {
     if (event.target.matches('#scope')) event.target.form.requestSubmit();
+    if (event.target.matches('input[name="sector-metric"]')) {
+      sectorMetric = event.target.value;
+      updateSectorMetric();
+    }
   });
   window.addEventListener('resize', () => window.requestAnimationFrame(renderCharts));
 })();
