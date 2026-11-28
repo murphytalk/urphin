@@ -34,7 +34,7 @@ func TestFixedScaleAndCurves(t *testing.T) {
 }
 
 func TestPaletteValidation(t *testing.T) {
-	for _, fixture := range []string{"", "other: {}", "default: {price_move_up_max: '#00ff00'}", "default: {price_move_up_max: '#00ff00', price_move_down_max: '#ff0000', extra: x}"} {
+	for _, fixture := range []string{"", "other: {}", "default: {price_move_up_max: '#00ff00'}", "default: {price_move_up_max: '#00ff00', price_move_down_max: '#ff0000', extra: x}", "default:\n  price_move_up_max: '#00ff00'\n  price_move_up_max: '#ffffff'\n  price_move_down_max: '#ff0000'"} {
 		if _, _, err := parsePalette([]byte(fixture), "fixture"); err == nil {
 			t.Fatalf("accepted palette %q", fixture)
 		}

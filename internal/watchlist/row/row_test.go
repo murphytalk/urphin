@@ -284,6 +284,19 @@ func TestRowKnownQuoteFlashDirectionFramesAndCancellation(t *testing.T) {
 	}
 }
 
+func TestBadgeExpandsNameColumnWithoutLosingPositionErrorMarker(t *testing.T) {
+	asset := rowAsset()
+	asset.Symbol = "VERYLONGSYMBOL"
+	asset.PositionError = true
+	m := New(Config{Asset: asset, Styles: rowStyles(false), Badge: "▲ top"})
+	if got, want := m.nameWidth(), lipgloss.Width(asset.Symbol)+lipgloss.Width("▲ top")+2; got < want {
+		t.Fatalf("name width %d < badge content %d", got, want)
+	}
+	if got := ansi.Strip(textName(asset, rowStyles(false), "▲ top")); !strings.Contains(got, "! VERYLONGSYMBOL ▲ top") {
+		t.Fatalf("name lost marker or badge: %q", got)
+	}
+}
+
 func TestRowIdenticalQuoteDoesNotFlashAndNameIsNotMutated(t *testing.T) {
 	asset := rowAsset()
 	asset.Name = "日本語💶e\u0301日本語💶e\u0301日本語"
