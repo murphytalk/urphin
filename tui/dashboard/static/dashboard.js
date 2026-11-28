@@ -3,6 +3,7 @@
   const formatMoney = value => value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const formatPercent = value => `${value.toLocaleString(undefined, {maximumFractionDigits: 1})}%`;
   let sectorMetric = 'daily';
+  let mapTab = 'sector';
 
   function drawHoldings(data) {
     const node = document.querySelector('#holdings-chart');
@@ -33,40 +34,37 @@
     center.append('text').attr('class', 'donut-center-label').attr('y', 17).text(`GROSS ${data.base}`);
   }
 
-  function sectorColor(sector) {
-    return sector.color || '#344153';
-  }
-
-  function drawSectors(data) {
-    const node = document.querySelector('#sector-chart');
+  function drawTreemap(selector, items, nameKey, data) {
+    const node = document.querySelector(selector);
     if (!node || !window.d3) return;
     const width = Math.max(280, node.clientWidth || 420);
     const height = node.clientHeight || 276;
     const chart = d3.select(node);
     chart.selectAll('*').remove();
     chart.attr('viewBox', `0 0 ${width} ${height}`);
-    if (!data.sectors.length) return;
+    if (!items.length) return;
 
-    const root = d3.hierarchy({children: data.sectors}).sum(item => item.exposure ?? 0);
+    const root = d3.hierarchy({children: items}).sum(item => item.exposure ?? 0);
     d3.treemap().size([width, height]).padding(4).round(true)(root);
     const tiles = chart.selectAll('g').data(root.leaves()).join('g')
       .attr('transform', item => `translate(${item.x0},${item.y0})`);
     tiles.append('rect').attr('class', 'sector-tile')
       .attr('width', item => item.x1 - item.x0)
       .attr('height', item => item.y1 - item.y0)
-      .attr('fill', item => sectorMetric === 'cost' ? item.data.cost_color || '#344153' : sectorColor(item.data));
+      .attr('fill', item => sectorMetric === 'cost' ? item.data.cost_color || '#344153' : item.data.color || '#344153');
     tiles.append('title').text(item => {
       const available = sectorMetric === 'cost' ? item.data.cost_available : item.data.available;
       const value = sectorMetric === 'cost' ? item.data.cost_change : item.data.change;
       const change = available
         ? sectorMetric === 'cost' ? `${value > 0 ? '+' : ''}${formatMoney(value)} ${data.base}` : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
         : sectorMetric === 'cost' ? 'Gain vs. cost unavailable' : 'Daily change unavailable';
-      return `${item.data.name}: ${change}, ${formatPercent(item.data.exposure)} exposure`;
+      return `${item.data[nameKey]}: ${change}, ${formatPercent(item.data.exposure)} exposure`;
     });
     tiles.filter(item => item.x1 - item.x0 > 105 && item.y1 - item.y0 > 56).each(function (item) {
       const group = d3.select(this);
       const maxChars = Math.max(8, Math.floor((item.x1 - item.x0 - 18) / 7));
-      const name = item.data.name.length > maxChars ? `${item.data.name.slice(0, maxChars - 1)}…` : item.data.name;
+      const valueName = item.data[nameKey];
+      const name = valueName.length > maxChars ? `${valueName.slice(0, maxChars - 1)}…` : valueName;
       group.append('text').attr('class', 'sector-label').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 24).text(name);
       const available = sectorMetric === 'cost' ? item.data.cost_available : item.data.available;
       const value = sectorMetric === 'cost' ? item.data.cost_change : item.data.change;
@@ -93,7 +91,8 @@
     const data = readData();
     if (!data || !window.d3) return;
     drawHoldings(data);
-    drawSectors(data);
+    drawTreemap('#sector-chart', data.sectors, 'name', data);
+    drawTreemap('#ticker-chart', data.rows, 'symbol', data);
   }
 
   function updateSectorMetric() {
@@ -101,13 +100,13 @@
     const data = readData();
     if (!panel || !data) return;
     const isCost = sectorMetric === 'cost';
-    const chart = panel.querySelector('#sector-chart');
-    chart.setAttribute('aria-label', isCost ? 'Sector gain versus cost treemap' : 'Sector daily performance treemap');
+    panel.querySelector('#sector-chart').setAttribute('aria-label', isCost ? 'Sector gain versus cost treemap' : 'Sector daily performance treemap');
+    panel.querySelector('#ticker-chart').setAttribute('aria-label', isCost ? 'Ticker gain versus cost treemap' : 'Ticker daily performance treemap');
     panel.querySelector('[data-scale-label]').textContent = isCost
       ? 'Color scale uses return vs. cost'
       : 'Daily scale';
     panel.querySelector('[data-sector-note]').textContent = isCost
-      ? 'Tile area shows gross exposure. Values show unrealized gain or loss in ' + data.base + '; colors show return versus cost.'
+      ? `Tile area shows gross exposure. Values show unrealized gain or loss in ${data.base}; colors show return versus cost.`
       : 'Tile area shows gross exposure. Daily change uses current quantities and FX.';
     panel.querySelectorAll('.sector-row').forEach(row => {
       const color = row.dataset[isCost ? 'costColor' : 'dailyColor'];
@@ -117,6 +116,21 @@
     });
     const selector = document.querySelector(`input[name="sector-metric"][value="${sectorMetric}"]`);
     if (selector) selector.checked = true;
+  }
+
+  function updateMapTab() {
+    const isTicker = mapTab === 'ticker';
+    document.querySelector('#sector-view').hidden = isTicker;
+    document.querySelector('#ticker-view').hidden = !isTicker;
+    document.querySelectorAll('[data-map-tab]').forEach(tab => {
+      const selected = tab.dataset.mapTab === mapTab;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
+    document.querySelector('.sector-legend').setAttribute('aria-label', isTicker ? 'Ticker values' : 'Sector values');
+    document.querySelectorAll('.sector-row').forEach(row => {
+      row.hidden = isTicker ? !row.classList.contains('ticker-row') : row.classList.contains('ticker-row');
+    });
     renderCharts();
   }
 
@@ -165,6 +179,7 @@
     url.searchParams.delete('refresh');
     if (url.href !== location.href) history.replaceState(history.state, '', url);
     updateSectorMetric();
+    updateMapTab();
     if (!window.EventSource) return;
 
     if (active?.url === data.stream) {
@@ -207,7 +222,27 @@
     if (event.target.matches('input[name="sector-metric"]')) {
       sectorMetric = event.target.value;
       updateSectorMetric();
+      renderCharts();
     }
+  });
+  document.addEventListener('click', event => {
+    if (!event.target.matches('[data-map-tab]')) return;
+    mapTab = event.target.dataset.mapTab;
+    updateMapTab();
+  });
+  document.addEventListener('keydown', event => {
+    if (!event.target.matches('[data-map-tab]')) return;
+    const tabs = [...document.querySelectorAll('[data-map-tab]')];
+    const index = tabs.indexOf(event.target);
+    const next = event.key === 'ArrowRight' ? tabs[(index + 1) % tabs.length]
+      : event.key === 'ArrowLeft' ? tabs[(index - 1 + tabs.length) % tabs.length]
+        : event.key === 'Home' ? tabs[0]
+          : event.key === 'End' ? tabs[tabs.length - 1]
+            : null;
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+    next.click();
   });
   window.addEventListener('resize', () => window.requestAnimationFrame(renderCharts));
 })();

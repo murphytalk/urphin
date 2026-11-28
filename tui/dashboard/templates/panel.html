@@ -49,19 +49,31 @@
     </div>
   </section>
   <section class="panel-card sector-panel">
-    <div class="panel-heading"><div><p class="section-kicker">PERFORMANCE</p><h2>Sector map</h2></div>
-      <fieldset class="metric-switch" aria-label="Sector map metric">
-        <label><input type="radio" name="sector-metric" value="daily" checked><span>Daily change</span></label>
-        <label><input type="radio" name="sector-metric" value="cost"><span>Gain vs. cost</span></label>
-      </fieldset>
+    <div class="panel-heading"><div>
+      <div class="section-kicker-row"><p class="section-kicker">PERFORMANCE</p><span class="heading-separator" aria-hidden="true"></span>
+        <div class="map-tabs" role="tablist" aria-label="Map type">
+          <button type="button" id="sector-tab" class="map-tab" role="tab" aria-controls="sector-view" aria-selected="true" data-map-tab="sector">Sector map</button>
+          <button type="button" id="ticker-tab" class="map-tab" role="tab" aria-controls="ticker-view" aria-selected="false" tabindex="-1" data-map-tab="ticker">Ticker</button>
+        </div>
+        <span class="heading-separator" aria-hidden="true"></span>
+        <fieldset class="metric-switch" aria-label="Map metric">
+          <label><input type="radio" name="sector-metric" value="daily" checked><span>Daily change</span></label>
+          <label><input type="radio" name="sector-metric" value="cost"><span>Gain vs. cost</span></label>
+        </fieldset>
+      </div>
     </div>
-    <svg id="sector-chart" role="img" aria-label="Sector daily performance treemap"></svg>
-    <div class="performance-key" aria-label="Performance colors">{{range .PerformanceKey}}<span><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Label}}</span>{{end}}<span data-scale-label>{{.ScaleLabel}}</span></div>
+    </div>
+    <div id="sector-view" role="tabpanel" aria-labelledby="sector-tab"><svg id="sector-chart" role="img" aria-label="Sector daily performance treemap"></svg></div>
+    <div id="ticker-view" role="tabpanel" aria-labelledby="ticker-tab" hidden><svg id="ticker-chart" role="img" aria-label="Ticker daily performance treemap"></svg></div>
     <div class="sector-legend" aria-label="Sector values">
       {{range .Sectors}}<div class="sector-row" data-daily="{{if .DailyChangeAvailable}}{{printf "%+.2f%%" .DailyChange}}{{else}}Unavailable{{end}}" data-cost="{{if .CostChangeAvailable}}{{signedMoney .CostChange}} {{$.Base}}{{else}}Unavailable{{end}}" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}">
         <span class="sector-name"><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Name}}</span>
         <strong style="color: {{.Color}}">{{if .DailyChangeAvailable}}{{printf "%+.2f%%" .DailyChange}}{{else}}Unavailable{{end}}</strong><span>{{percent .Exposure}}</span></div>{{end}}
+      {{range .Tickers}}<div class="sector-row ticker-row" data-daily="{{.DailyLabel}}" data-cost="{{.CostLabel}}" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}" hidden>
+        <span class="sector-name"><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Symbol}}</span>
+        <strong style="color: {{.Color}}">{{.DailyLabel}}</strong><span>{{percent .Exposure}}</span></div>{{end}}
     </div>
+    <div class="performance-key" aria-label="Performance colors">{{range .PerformanceKey}}<span><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Label}}</span>{{end}}<span data-scale-label>{{.ScaleLabel}}</span></div>
     <p class="chart-note" data-sector-note>Tile area shows gross exposure. Daily change uses current quantities and FX.</p>
   </section>
 </div>

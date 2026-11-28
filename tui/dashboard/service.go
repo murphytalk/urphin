@@ -61,6 +61,12 @@ func New(parent context.Context, source portfolioSource, base string, market mar
 	return &Service{portfolio: source, base: base, market: market, ctx: ctx, cancel: cancel}, nil
 }
 
+func (s *Service) Running() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.server != nil
+}
+
 func (s *Service) Start(parent context.Context, port int) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -164,6 +170,7 @@ type view struct {
 	Scope          string
 	ScopeLabel     string
 	Sectors        []dashboardSector
+	Tickers        []dashboardTicker
 	PerformanceKey []performanceKey
 	ScaleLabel     string
 	Partial        bool
@@ -179,6 +186,11 @@ type performanceKey struct{ Label, Color string }
 type dashboardSector struct {
 	fin.DashboardSector
 	Color, TextColor, CostColor, CostTextColor string
+}
+
+type dashboardTicker struct {
+	Symbol, DailyLabel, CostLabel, Color, CostColor string
+	Exposure                                        float64
 }
 
 func luminance(hex string) float64 {
@@ -272,6 +284,7 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 	}
 	nativeGross, nativeNet := map[string]float64{}, map[string]float64{}
 	chartRows := make([]map[string]any, 0, len(result.Rows))
+	tickers := make([]dashboardTicker, 0, len(result.Rows))
 	for _, row := range result.Rows {
 		if row.NativeAvailable {
 			nativeGross[row.Currency] += math.Abs(row.Native)
@@ -281,12 +294,44 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 			v.ValuedCount++
 			v.NetBase += row.Base
 			if math.Abs(row.Base) > 0 {
-				chartRows = append(chartRows, map[string]any{"symbol": row.Symbol, "base": row.Base})
+				dailyChange, dailyColorChange := 0.0, math.NaN()
+				if row.DayChangeAvailable {
+					dailyChange = row.DayChange / row.DayBasis * 100
+					dailyColorChange = dailyChange
+				}
+				costChange, costReturn := 0.0, math.NaN()
+				if row.CostChangeAvailable {
+					costChange = row.CostChange
+					costReturn = row.CostReturn
+				}
+				color := s.market.ColorDaily(dailyColorChange, "#263342")
+				costColor := s.market.ColorDaily(costReturn, "#263342")
+				textColor, costTextColor := "#ffffff", "#ffffff"
+				if luminance(color) > 0.179 {
+					textColor = "#000000"
+				}
+				if luminance(costColor) > 0.179 {
+					costTextColor = "#000000"
+				}
+				dailyLabel := "Unavailable"
+				if row.DayChangeAvailable {
+					dailyLabel = fmt.Sprintf("%+.2f%%", dailyChange)
+				}
+				costLabel := "Unavailable"
+				if row.CostChangeAvailable {
+					costLabel = internalutil.ConvertFloatToStringWithThousandsSeparator(costChange, false) + " " + s.base
+					if costChange > 0 {
+						costLabel = "+" + costLabel
+					}
+				}
+				tickers = append(tickers, dashboardTicker{Symbol: row.Symbol, Exposure: row.Exposure, DailyLabel: dailyLabel, CostLabel: costLabel, Color: color, CostColor: costColor})
+				chartRows = append(chartRows, map[string]any{"symbol": row.Symbol, "base": row.Base, "exposure": row.Exposure, "change": dailyChange, "available": row.DayChangeAvailable, "color": color, "text_color": textColor, "cost_change": costChange, "cost_available": row.CostChangeAvailable, "cost_color": costColor, "cost_text_color": costTextColor})
 			}
 		} else {
 			v.UnvaluedCount++
 		}
 	}
+	v.Tickers = tickers
 	v.NativeGross, v.NativeNet = currencyAmounts(nativeGross), currencyAmounts(nativeNet)
 	chartSectors := make([]map[string]any, 0, len(sectors))
 	for _, sector := range sectors {
