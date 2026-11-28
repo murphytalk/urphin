@@ -934,9 +934,25 @@ func (m *Model) footer() string {
 		region := min(48, m.width/2, max(0, m.width-ansi.StringWidth("F10 Exit")-1))
 		budget = max(0, m.width-region-1)
 	}
-	feedName := ansi.Truncate(m.marketDataFeedName(), budget, "")
+	feedLabel := m.marketDataFeedName()
+	dashboardIcon := "🔴"
+	if m.app.Dashboard != nil && m.app.Dashboard.Running() {
+		dashboardIcon = "🟢"
+	}
+	dashboardText := dashboardIcon + " Dashboard"
+	dashboardSuffix := " · " + dashboardText
+	showDashboard := budget >= ansi.StringWidth(feedLabel)+ansi.StringWidth(dashboardSuffix)
+	feedBudget := budget
+	if showDashboard {
+		feedBudget -= ansi.StringWidth(dashboardSuffix)
+	}
+	feedName := ansi.Truncate(feedLabel, feedBudget, "")
 	feedWidth := ansi.StringWidth(feedName)
-	helpBudget := max(0, budget-feedWidth-3)
+	tailWidth := feedWidth
+	if showDashboard {
+		tailWidth += ansi.StringWidth(dashboardSuffix)
+	}
+	helpBudget := max(0, budget-tailWidth-3)
 	text := ""
 	for _, part := range parts {
 		next := part
@@ -954,6 +970,9 @@ func (m *Model) footer() string {
 		}
 	}
 	feed := m.app.Styles.Accent.Render(feedName)
+	if showDashboard {
+		feed += " · " + dashboardIcon + " " + m.app.Styles.Accent.Render("Dashboard")
+	}
 	if text != "" {
 		text += " · "
 	}
