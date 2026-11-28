@@ -1,0 +1,3 @@
+default:
+  price_move_up_max: '#00ff00'
+  price_move_down_max: '#ff0000'

@@ -120,6 +120,23 @@ func TestLoadConfigKeepDaysPresence(t *testing.T) {
 	})
 }
 
+func TestLoadMarketMoveSettings(t *testing.T) {
+	cfg, err := LoadConfig(writeCfg(t, "app:\n  market-move-cap-percent: 7.5\n  market-move-curve: sqrt\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.App.MarketMoveCapPercent == nil || *cfg.App.MarketMoveCapPercent != 7.5 || cfg.App.MarketMoveCurve != "sqrt" {
+		t.Fatalf("market move settings = %+v", cfg.App)
+	}
+	cfg, err = LoadConfig(writeCfg(t, "app: {}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.App.MarketMoveCapPercent != nil || cfg.App.MarketMoveCurve != "" {
+		t.Fatalf("unexpected defaults: %+v", cfg.App)
+	}
+}
+
 func TestLoadConfigMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent.yaml")
 
