@@ -92,6 +92,8 @@ func (s *Service) Start(parent context.Context, port int) (string, bool, error) 
 	mux.HandleFunc("GET /", s.handlePage)
 	mux.HandleFunc("GET /events", s.handleEvents)
 	static, _ := fs.Sub(assets, "static")
+	dashboardBuild, _ := fs.Sub(assets, "build")
+	mux.Handle("GET /static/dashboard.css", http.StripPrefix("/static/", http.FileServer(http.FS(dashboardBuild))))
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
 	boundHost := listener.Addr().(*net.TCPAddr).IP.String()
 	s.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +134,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	return s.portfolio.Refresh(ctx)
 }
 
-//go:embed templates/*.html static/*
+//go:embed templates/*.html static/dashboard.js build/dashboard.css
 var assets embed.FS
 
 type amountParts struct{ Major, Decimal string }

@@ -22,21 +22,24 @@
     const rows = data.rows.filter(row => Math.abs(row.base) > 0);
     const colors = d3.scaleOrdinal(data.rows.map(row => row.symbol), palette);
     const legend = document.querySelectorAll('.holding-legend li[data-symbol]');
-    legend.forEach(item => item.style.setProperty('--legend-color', colors(item.dataset.symbol)));
+    legend.forEach(item => {
+      item.querySelector('[data-legend-dot]').style.backgroundColor = colors(item.dataset.symbol);
+    });
     if (!rows.length) return;
 
     const center = chart.append('g').attr('transform', `translate(${width / 2},${height / 2})`);
     const arc = d3.arc().innerRadius(radius * .69).outerRadius(radius).cornerRadius(3);
     const slices = d3.pie().sort(null).value(row => Math.abs(row.base))(rows);
     center.selectAll('path').data(slices).join('path')
+      .attr('class', 'stroke-[#111925] stroke-[3px] transition-[opacity,filter] duration-150 motion-reduce:duration-[.01ms] hover:brightness-[1.18]')
       .attr('d', arc)
       .attr('fill', item => colors(item.data.symbol))
       .append('title').text(item => `${item.data.symbol}: ${item.data.base > 0 ? '+' : ''}${formatMoney(item.data.base)} ${data.base}`);
 
-    center.append('text').attr('class', 'donut-center-value').attr('y', -2)
-      .style('fill', !data.profit_available ? '#8795a8' : data.profit_percent > 0 ? 'var(--green)' : data.profit_percent < 0 ? 'var(--red)' : '#c0cad6')
+    center.append('text').attr('class', 'text-[19px] font-bold [text-anchor:middle]').attr('y', -2)
+      .style('fill', !data.profit_available ? '#8795a8' : data.profit_percent > 0 ? 'var(--color-dashboard-green)' : data.profit_percent < 0 ? 'var(--color-dashboard-red)' : '#c0cad6')
       .text(data.profit_available ? formatSignedPercent(data.profit_percent) : '—');
-    center.append('text').attr('class', 'donut-center-label').attr('y', 17).text('P/L RETURN');
+    center.append('text').attr('class', 'text-[9px] tracking-[1.2px] [text-anchor:middle]').attr('fill', '#8291a5').attr('y', 17).text('P/L RETURN');
   }
 
   function drawTreemap(selector, items, nameKey) {
@@ -53,7 +56,7 @@
     d3.treemap().size([width, height]).padding(4).round(true)(root);
     const tiles = chart.selectAll('g').data(root.leaves()).join('g')
       .attr('transform', item => `translate(${item.x0},${item.y0})`);
-    tiles.append('rect').attr('class', 'sector-tile')
+    tiles.append('rect').attr('stroke', '#111925').attr('stroke-width', 3).attr('rx', 8)
       .attr('width', item => item.x1 - item.x0)
       .attr('height', item => item.y1 - item.y0)
       .attr('fill', item => sectorMetric === 'cost' ? item.data.cost_color || '#344153' : item.data.color || '#344153');
@@ -73,10 +76,10 @@
       const maxChars = Math.max(8, Math.floor((item.x1 - item.x0 - 18) / 7));
       const valueName = item.data[nameKey];
       const name = valueName.length > maxChars ? `${valueName.slice(0, maxChars - 1)}…` : valueName;
-      group.append('text').attr('class', 'sector-label').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 24).text(name);
+      group.append('text').attr('class', 'sector-label text-[12px] font-[650] pointer-events-none').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 24).text(name);
       const textColor = sectorMetric === 'cost' ? item.data.cost_text_color : item.data.text_color;
       valueLines(item).slice(0, Math.max(1, Math.floor((item.y1 - item.y0 - 34) / 14))).forEach((line, index) => {
-        group.append('text').attr('class', 'sector-subtitle').attr('fill', textColor || '#fff').attr('x', 12).attr('y', 43 + index * 14).text(line);
+        group.append('text').attr('class', 'sector-subtitle text-[10px] tabular-nums pointer-events-none').attr('fill', textColor || '#fff').attr('x', 12).attr('y', 43 + index * 14).text(line);
       });
     });
   }
@@ -149,10 +152,17 @@
 
   function showConnectionState(panel, state) {
     const node = panel.querySelector('.connection-status');
-    if (!node) return;
-    node.textContent = connectionLabel[state];
+    const label = panel.querySelector('[data-connection-label]');
+    const indicator = panel.querySelector('[data-connection-indicator]');
+    if (!node || !label || !indicator) return;
+    label.textContent = connectionLabel[state];
     node.classList.toggle('is-live', state === 'live');
     node.classList.toggle('is-reconnecting', state === 'reconnecting');
+    indicator.classList.remove('bg-[#a5b3c4]', 'bg-dashboard-green', 'shadow-[0_0_10px_#4bd3a366]', 'bg-dashboard-amber', 'shadow-[0_0_10px_#f2bd6966]');
+    indicator.classList.add(state === 'live' ? 'bg-dashboard-green' : state === 'reconnecting' ? 'bg-dashboard-amber' : 'bg-[#a5b3c4]');
+    if (state !== 'pending') {
+      indicator.classList.add(state === 'live' ? 'shadow-[0_0_10px_#4bd3a366]' : 'shadow-[0_0_10px_#f2bd6966]');
+    }
   }
 
   function updateOptions(data) {

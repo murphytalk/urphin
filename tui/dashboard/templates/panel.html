@@ -4,97 +4,97 @@
 </section>
 {{end}}
 {{define "panel"}}
-<div class="dashboard-heading">
+<div class="flex items-end justify-between gap-5 pt-9 pb-6 max-[600px]:items-start max-[600px]:pt-[27px] max-[600px]:pb-[19px]">
   <div>
-    <p class="eyebrow">PORTFOLIO <span>/</span> {{.ScopeLabel}}</p>
-    <h1>Portfolio overview</h1>
-    <p class="subtitle">Exposure, holdings, and sector performance at a glance.</p>
+    <p class="mb-[7px] text-[.68rem] font-extrabold tracking-[.13em] text-dashboard-teal">PORTFOLIO <span class="px-[5px] text-[#647286]">/</span> {{.ScopeLabel}}</p>
+    <h1 class="mb-[5px] text-[clamp(1.6rem,3vw,2rem)] font-[650] leading-[1.15] tracking-[-.035em] text-[#f3f6fa]">Portfolio overview</h1>
+    <p class="text-[.88rem] text-dashboard-muted">Exposure, holdings, and sector performance at a glance.</p>
   </div>
-  <p class="connection-status" role="status">Live updates pending</p>
+  <p class="connection-status mb-[5px] inline-flex items-center gap-2 whitespace-nowrap text-[.76rem] text-[#a5b3c4] max-[600px]:mt-[5px] max-[600px]:text-[0px]" role="status"><span class="size-[7px] rounded-full bg-[#a5b3c4] max-[600px]:size-2" data-connection-indicator aria-hidden="true"></span><span data-connection-label>Live updates pending</span></p>
 </div>
-{{if .RefreshError}}<p class="status-banner" role="status">Portfolio refresh failed. {{.RefreshError}}</p>{{end}}
-{{if .WatchlistError}}<p class="status-banner" role="status">{{.WatchlistError}}</p>{{end}}
-{{if .Status}}<p class="status-banner" role="status">{{.Status}}</p>{{end}}
-{{if .Partial}}<p class="status-banner is-warning" role="status"><span class="status-icon" aria-hidden="true">!</span> Some values are unavailable. Totals and charts include valued holdings only.</p>{{end}}
-{{if and (eq .GrossBase 0.0) .Rows}}<p class="status-banner" role="status">No comparable exposure can be charted yet.</p>{{end}}
+{{if .RefreshError}}<p class="mb-4 flex items-center gap-[9px] rounded-[10px] border border-[#34455a] bg-[#172231] px-[14px] py-[11px] text-[.83rem] text-[#c3cfdd]" role="status">Portfolio refresh failed. {{.RefreshError}}</p>{{end}}
+{{if .WatchlistError}}<p class="mb-4 flex items-center gap-[9px] rounded-[10px] border border-[#34455a] bg-[#172231] px-[14px] py-[11px] text-[.83rem] text-[#c3cfdd]" role="status">{{.WatchlistError}}</p>{{end}}
+{{if .Status}}<p class="mb-4 flex items-center gap-[9px] rounded-[10px] border border-[#34455a] bg-[#172231] px-[14px] py-[11px] text-[.83rem] text-[#c3cfdd]" role="status">{{.Status}}</p>{{end}}
+{{if .Partial}}<p class="mb-4 flex items-center gap-[9px] rounded-[10px] border border-[#725c38] bg-[#2a241a] px-[14px] py-[11px] text-[.83rem] text-[#e9ca91]" role="status"><span class="grid size-[19px] place-items-center rounded-full border border-current text-[.72rem] font-extrabold" aria-hidden="true">!</span> Some values are unavailable. Totals and charts include valued holdings only.</p>{{end}}
+{{if and (eq .GrossBase 0.0) .Rows}}<p class="mb-4 flex items-center gap-[9px] rounded-[10px] border border-[#34455a] bg-[#172231] px-[14px] py-[11px] text-[.83rem] text-[#c3cfdd]" role="status">No comparable exposure can be charted yet.</p>{{end}}
 
-<section class="summary-grid" aria-label="Portfolio summary">
-  <article class="summary-card">
-    <p class="card-label">Net exposure</p>
-    {{range .NativeNet}}<p class="summary-value {{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{with amount .Amount false}}{{.Major}}<small class="amount-decimals">{{.Decimal}}</small>{{end}} <span>{{.Currency}}</span></p>{{else}}<p class="summary-value muted">—</p>{{end}}
-    <div class="currency-breakdown" aria-label="Net exposure in base currency"><span><b>{{.Base}}</b> {{with amount .NetBase false}}{{.Major}}<small class="amount-decimals">{{.Decimal}}</small>{{end}}</span></div>
-    <p class="card-note">Signed value of priced holdings</p>
+<section class="mb-4 grid grid-cols-3 gap-[14px] max-[600px]:grid-cols-2 max-[600px]:gap-[9px]" aria-label="Portfolio summary">
+  <article class="min-h-[126px] rounded-[13px] border border-[#243143] bg-[linear-gradient(145deg,#141e2b,#101722)] px-5 pt-[17px] pb-[14px] shadow-[0_12px_32px_#00000012] max-[600px]:min-h-[108px] max-[600px]:px-[14px] max-[600px]:py-[13px]">
+    <p class="mb-[7px] text-[.76rem] font-medium text-[#96a4b6]">Net exposure</p>
+    {{range .NativeNet}}<p class="m-0 text-[clamp(1.45rem,2.4vw,1.8rem)] font-semibold leading-[1.25] tracking-[-.035em] tabular-nums {{if gt .Amount 0.0}}text-dashboard-green{{else if lt .Amount 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}} max-[600px]:text-[1.35rem]">{{with amount .Amount false}}{{.Major}}<small class="align-baseline text-[.68em] font-medium tracking-normal">{{.Decimal}}</small>{{end}} <span class="text-[.78rem] font-medium tracking-normal text-[#9eacbd]">{{.Currency}}</span></p>{{else}}<p class="m-0 text-[clamp(1.45rem,2.4vw,1.8rem)] font-semibold text-[#7a899d]">—</p>{{end}}
+    <div class="mt-[7px] flex flex-wrap gap-x-3 gap-y-[3px] text-[.7rem] tabular-nums text-[#aebccb]" aria-label="Net exposure in base currency"><span><b class="font-semibold text-[#8092a7]">{{.Base}}</b> {{with amount .NetBase false}}{{.Major}}<small class="align-baseline text-[.82em]">{{.Decimal}}</small>{{end}}</span></div>
+    <p class="mt-2 text-[.72rem] text-[#738196]">Signed value of priced holdings</p>
   </article>
-  <article class="summary-card summary-card-primary">
-    <p class="card-label">Total profit / loss</p>
+  <article class="col-span-1 min-h-[126px] rounded-[13px] border border-[#347b7a55] bg-[linear-gradient(130deg,#153039,#121e2a_78%)] px-5 pt-[17px] pb-[14px] shadow-[0_12px_32px_#00000012] max-[600px]:col-span-full max-[600px]:min-h-[108px] max-[600px]:px-[14px] max-[600px]:py-[13px]">
+    <p class="mb-[7px] text-[.76rem] font-medium text-[#96a4b6]">Total profit / loss</p>
     {{if .ProfitAvailable}}
-    {{range .NativeProfit}}<p class="summary-value {{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{with amount .Amount true}}{{.Major}}<small class="amount-decimals">{{.Decimal}}</small>{{end}} <span>{{.Currency}}</span></p>{{end}}
-    <div class="currency-breakdown {{if gt .TotalProfit 0.0}}positive{{else if lt .TotalProfit 0.0}}negative{{else}}neutral{{end}}" aria-label="Profit or loss in base currency"><span><b>{{.Base}}</b> {{with amount .TotalProfit true}}{{.Major}}<small class="amount-decimals">{{.Decimal}}</small>{{end}}</span></div>
-    <p class="card-note">Total change vs. cost basis</p>
+    {{range .NativeProfit}}<p class="m-0 text-[clamp(1.45rem,2.4vw,1.8rem)] font-semibold leading-[1.25] tracking-[-.035em] tabular-nums {{if gt .Amount 0.0}}text-dashboard-green{{else if lt .Amount 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}} max-[600px]:text-[1.35rem]">{{with amount .Amount true}}{{.Major}}<small class="align-baseline text-[.68em] font-medium tracking-normal">{{.Decimal}}</small>{{end}} <span class="text-[.78rem] font-medium tracking-normal text-[#9eacbd]">{{.Currency}}</span></p>{{end}}
+    <div class="mt-[7px] flex flex-wrap gap-x-3 gap-y-[3px] text-[.7rem] tabular-nums {{if gt .TotalProfit 0.0}}text-dashboard-green{{else if lt .TotalProfit 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}}" aria-label="Profit or loss in base currency"><span><b class="font-semibold text-[#8092a7]">{{.Base}}</b> {{with amount .TotalProfit true}}{{.Major}}<small class="align-baseline text-[.82em]">{{.Decimal}}</small>{{end}}</span></div>
+    <p class="mt-2 text-[.72rem] text-[#738196]">Total change vs. cost basis</p>
     {{else}}
-    <p class="summary-value muted">Unavailable</p>
-    <div class="currency-breakdown" aria-label="Profit or loss in base currency"><span><b>{{.Base}}</b> Unavailable</span></div>
-    <p class="card-note">{{if .Rows}}Complete cost basis unavailable{{else}}No open positions{{end}}</p>
+    <p class="m-0 text-[clamp(1.45rem,2.4vw,1.8rem)] font-semibold text-[#7a899d]">Unavailable</p>
+    <div class="mt-[7px] flex flex-wrap gap-x-3 gap-y-[3px] text-[.7rem] tabular-nums text-[#aebccb]" aria-label="Profit or loss in base currency"><span><b class="font-semibold text-[#8092a7]">{{.Base}}</b> Unavailable</span></div>
+    <p class="mt-2 text-[.72rem] text-[#738196]">{{if .Rows}}Complete cost basis unavailable{{else}}No open positions{{end}}</p>
     {{end}}
   </article>
-  <article class="summary-card">
-    <p class="card-label">Positions</p>
-    <p class="summary-value">{{.ValuedCount}} <span class="summary-total">/ {{len .Rows}}</span></p>
-    <p class="card-note">{{if .UnvaluedCount}}{{.UnvaluedCount}} awaiting usable data{{else}}All positions valued{{end}}</p>
+  <article class="min-h-[126px] rounded-[13px] border border-[#243143] bg-[linear-gradient(145deg,#141e2b,#101722)] px-5 pt-[17px] pb-[14px] shadow-[0_12px_32px_#00000012] max-[600px]:min-h-[108px] max-[600px]:px-[14px] max-[600px]:py-[13px]">
+    <p class="mb-[7px] text-[.76rem] font-medium text-[#96a4b6]">Positions</p>
+    <p class="m-0 text-[clamp(1.45rem,2.4vw,1.8rem)] font-semibold leading-[1.25] tracking-[-.035em] text-[#f1f5f9] max-[600px]:text-[1.35rem]">{{.ValuedCount}} <span class="text-base text-[#7e8da0]">/ {{len .Rows}}</span></p>
+    <p class="mt-2 text-[.72rem] text-[#738196]">{{if .UnvaluedCount}}{{.UnvaluedCount}} awaiting usable data{{else}}All positions valued{{end}}</p>
   </article>
 </section>
 
-<div class="charts">
-  <section class="panel-card holdings-panel">
-    <div class="panel-heading"><div><p class="section-kicker">ALLOCATION</p><h2>Holdings</h2></div><span class="panel-meta">{{.ValuedCount}} valued</span></div>
-    <div class="holdings-layout">
-      <div class="donut-wrap"><svg id="holdings-chart" role="img" aria-label="Holding exposure donut chart"></svg></div>
-      <ul class="holding-legend" aria-label="Ticker allocation">
-        {{range .Rows}}<li data-symbol="{{.Symbol}}"><span class="legend-dot"></span><span class="legend-main"><strong>{{.Symbol}}</strong><small>{{if .BaseAvailable}}{{percent .Exposure}}{{else}}—{{end}}</small></span></li>{{end}}
+<div class="charts mb-4 grid grid-cols-[minmax(0,.95fr)_minmax(0,1.25fr)] items-stretch gap-[14px] max-[900px]:grid-cols-1">
+  <section class="holdings-panel min-w-0 rounded-[13px] border border-[#243143] bg-[linear-gradient(145deg,#141e2b,#101722)] p-5 shadow-[0_12px_32px_#00000012] max-[600px]:rounded-[11px] max-[600px]:p-[15px]">
+    <div class="mb-3 flex items-center justify-between gap-3"><div><p class="mb-[3px] text-[.63rem] font-extrabold tracking-[.13em] text-[#71849a]">ALLOCATION</p><h2 class="text-base font-semibold tracking-[-.015em] text-[#e8edf5]">Holdings</h2></div><span class="text-[.72rem] text-[#8190a4]">{{.ValuedCount}} valued</span></div>
+    <div class="grid min-h-[260px] grid-cols-[minmax(180px,.85fr)_minmax(190px,1.15fr)] items-center gap-[10px] max-[900px]:grid-cols-[minmax(200px,.8fr)_minmax(220px,1.2fr)] max-[600px]:grid-cols-1 max-[600px]:gap-1">
+      <div class="min-w-0"><svg id="holdings-chart" class="block h-[260px] w-full overflow-visible max-[600px]:h-[230px]" role="img" aria-label="Holding exposure donut chart"></svg></div>
+      <ul class="holding-legend grid grid-cols-[repeat(auto-fit,minmax(min(100%,170px),1fr))] gap-[2px] m-0 p-[0_3px_0_0] list-none">
+        {{range .Rows}}<li class="grid min-w-0 grid-cols-[9px_minmax(0,1fr)] items-center gap-[9px] rounded-[7px] px-[6px] py-2 hover:bg-white/[0.03] max-[600px]:grid-cols-[7px_minmax(0,1fr)] max-[600px]:gap-[6px] max-[600px]:px-[3px] max-[600px]:py-[7px]" data-symbol="{{.Symbol}}"><span class="size-2 rounded-[3px]" data-legend-dot></span><span class="flex min-w-0 items-center justify-between gap-2"><strong class="min-w-0 overflow-hidden text-ellipsis text-[.76rem] text-[#dbe3ed] max-[600px]:text-[.7rem]">{{.Symbol}}</strong><small class="whitespace-nowrap text-[.66rem] text-[#7f8da0] max-[600px]:text-[.6rem]">{{if .BaseAvailable}}{{percent .Exposure}}{{else}}—{{end}}</small></span></li>{{end}}
       </ul>
     </div>
   </section>
-  <section class="panel-card sector-panel">
-    <div class="panel-heading"><div>
-      <div class="section-kicker-row"><p class="section-kicker">PERFORMANCE</p><span class="heading-separator" aria-hidden="true"></span>
-        <div class="map-tabs" role="tablist" aria-label="Map type">
-          <button type="button" id="sector-tab" class="map-tab" role="tab" aria-controls="sector-view" aria-selected="true" data-map-tab="sector">Sector map</button>
-          <button type="button" id="ticker-tab" class="map-tab" role="tab" aria-controls="ticker-view" aria-selected="false" tabindex="-1" data-map-tab="ticker">Ticker</button>
+  <section class="sector-panel min-w-0 rounded-[13px] border border-[#243143] bg-[linear-gradient(145deg,#141e2b,#101722)] p-5 shadow-[0_12px_32px_#00000012] max-[600px]:rounded-[11px] max-[600px]:p-[15px]">
+    <div class="mb-3 flex items-center justify-between gap-3 max-[600px]:items-start max-[600px]:flex-wrap"><div>
+      <div class="mb-[3px] flex flex-wrap items-center gap-[10px] max-[600px]:gap-[7px]"><p class="m-0 text-[.63rem] font-extrabold tracking-[.13em] text-[#71849a]">PERFORMANCE</p><span class="h-4 w-px bg-[linear-gradient(transparent,#43566b_25%,#43566b_75%,transparent)]" aria-hidden="true"></span>
+        <div class="inline-flex gap-[2px] rounded-[9px] border border-[#2a394b] bg-[#0d151f] p-[3px]" role="tablist" aria-label="Map type">
+          <button type="button" id="sector-tab" class="cursor-pointer rounded-md px-[10px] py-[5px] text-[.68rem] font-semibold text-[#8795a8] aria-selected:bg-[#203342] aria-selected:text-[#e3f4f2] aria-selected:shadow-[inset_0_0_0_1px_#58d6c233] hover:text-[#d3deea] focus-visible:outline-2 focus-visible:outline-dashboard-teal focus-visible:outline-offset-2 max-[600px]:px-2 max-[600px]:text-[.62rem]" role="tab" aria-controls="sector-view" aria-selected="true" data-map-tab="sector">Sector map</button>
+          <button type="button" id="ticker-tab" class="cursor-pointer rounded-md px-[10px] py-[5px] text-[.68rem] font-semibold text-[#8795a8] aria-selected:bg-[#203342] aria-selected:text-[#e3f4f2] aria-selected:shadow-[inset_0_0_0_1px_#58d6c233] hover:text-[#d3deea] focus-visible:outline-2 focus-visible:outline-dashboard-teal focus-visible:outline-offset-2 max-[600px]:px-2 max-[600px]:text-[.62rem]" role="tab" aria-controls="ticker-view" aria-selected="false" tabindex="-1" data-map-tab="ticker">Ticker</button>
         </div>
-        <span class="heading-separator" aria-hidden="true"></span>
-        <fieldset class="metric-switch" aria-label="Map metric">
-          <label><input type="radio" name="sector-metric" value="daily" checked><span>Daily change</span></label>
-          <label><input type="radio" name="sector-metric" value="cost"><span>Gain vs. cost</span></label>
+        <span class="h-4 w-px bg-[linear-gradient(transparent,#43566b_25%,#43566b_75%,transparent)]" aria-hidden="true"></span>
+        <fieldset class="inline-flex gap-[3px] m-0 rounded-[9px] border border-[#2a394b] bg-[#0d151f] p-[3px]" aria-label="Map metric">
+          <label class="relative cursor-pointer"><input class="peer absolute size-px opacity-0" type="radio" name="sector-metric" value="daily" checked><span class="block whitespace-nowrap rounded-md px-[10px] py-[6px] text-[.68rem] font-semibold text-[#8795a8] peer-checked:bg-[#203342] peer-checked:text-[#e3f4f2] peer-checked:shadow-[inset_0_0_0_1px_#58d6c233] peer-focus-visible:outline-2 peer-focus-visible:outline-dashboard-teal peer-focus-visible:outline-offset-2 hover:text-[#d3deea] max-[600px]:px-2 max-[600px]:text-[.62rem]">Daily change</span></label>
+          <label class="relative cursor-pointer"><input class="peer absolute size-px opacity-0" type="radio" name="sector-metric" value="cost"><span class="block whitespace-nowrap rounded-md px-[10px] py-[6px] text-[.68rem] font-semibold text-[#8795a8] peer-checked:bg-[#203342] peer-checked:text-[#e3f4f2] peer-checked:shadow-[inset_0_0_0_1px_#58d6c233] peer-focus-visible:outline-2 peer-focus-visible:outline-dashboard-teal peer-focus-visible:outline-offset-2 hover:text-[#d3deea] max-[600px]:px-2 max-[600px]:text-[.62rem]">Gain vs. cost</span></label>
         </fieldset>
       </div>
     </div>
     </div>
-    <div id="sector-view" role="tabpanel" aria-labelledby="sector-tab"><svg id="sector-chart" role="img" aria-label="Sector daily performance treemap"></svg></div>
-    <div id="ticker-view" role="tabpanel" aria-labelledby="ticker-tab" hidden><svg id="ticker-chart" role="img" aria-label="Ticker daily performance treemap"></svg></div>
-    <div class="sector-legend" aria-label="Sector values">
-      {{range .Sectors}}<div class="sector-row" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}">
-        <span class="sector-name"><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Name}}</span>
-        <span class="map-value-set" data-map-value="daily"><span>{{percent .Exposure}} | {{if .DailyChangeAvailable}}{{printf "%.2f%%" .DailyChange}}{{else}}Unavailable{{end}}</span>{{range .MarketValues}}<span class="{{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{money .Amount}} {{.Currency}}</span>{{end}}</span>
-        <span class="map-value-set" data-map-value="cost" hidden><span>{{percent .Exposure}}</span>{{if .CostChangeAvailable}}{{range .ProfitValues}}<span class="{{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{signedMoney .Amount}} {{.Currency}}</span>{{end}}{{else}}<span class="muted">Unavailable</span>{{end}}</span>
+    <div id="sector-view" role="tabpanel" aria-labelledby="sector-tab"><svg id="sector-chart" class="block h-[276px] w-full overflow-visible max-[600px]:h-[240px]" role="img" aria-label="Sector daily performance treemap"></svg></div>
+    <div id="ticker-view" role="tabpanel" aria-labelledby="ticker-tab" hidden><svg id="ticker-chart" class="block h-[276px] w-full overflow-visible max-[600px]:h-[240px]" role="img" aria-label="Ticker daily performance treemap"></svg></div>
+    <div class="sector-legend mt-2 grid gap-0 border-t border-[#243143]" aria-label="Sector values">
+      {{range .Sectors}}<div class="sector-row grid min-h-[42px] grid-cols-[minmax(0,1fr)_minmax(130px,.9fr)] items-start gap-3 border-b border-white/[0.04] py-[7px] text-[.72rem] text-[#aeb9c8] max-[600px]:grid-cols-[minmax(0,1fr)_minmax(100px,.9fr)] max-[600px]:gap-2" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}">
+        <span class="flex min-w-0 items-center gap-2 overflow-hidden text-ellipsis whitespace-nowrap"><i class="sector-swatch size-2 shrink-0 rounded-[3px]" style="background: {{.Color}}"></i>{{.Name}}</span>
+        <span class="grid min-w-0 gap-[2px] text-right text-[.68rem] tabular-nums [&>span]:overflow-hidden [&>span]:text-ellipsis [&>span]:whitespace-nowrap" data-map-value="daily"><span class="text-[#9aa8b9]">{{percent .Exposure}} | {{if .DailyChangeAvailable}}{{printf "%.2f%%" .DailyChange}}{{else}}Unavailable{{end}}</span>{{range .MarketValues}}<span class="{{if gt .Amount 0.0}}text-dashboard-green{{else if lt .Amount 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}}">{{money .Amount}} {{.Currency}}</span>{{end}}</span>
+        <span class="grid min-w-0 gap-[2px] text-right text-[.68rem] tabular-nums [&>span]:overflow-hidden [&>span]:text-ellipsis [&>span]:whitespace-nowrap" data-map-value="cost" hidden><span class="text-[#9aa8b9]">{{percent .Exposure}}</span>{{if .CostChangeAvailable}}{{range .ProfitValues}}<span class="{{if gt .Amount 0.0}}text-dashboard-green{{else if lt .Amount 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}}">{{signedMoney .Amount}} {{.Currency}}</span>{{end}}{{else}}<span class="text-[#7a899d]">Unavailable</span>{{end}}</span>
       </div>{{end}}
-      {{range .Tickers}}<div class="sector-row ticker-row" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}" hidden>
-        <span class="sector-name"><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Symbol}}</span>
-        <span class="map-value-set" data-map-value="daily"><span>{{percent .Exposure}} | {{.DailyLabel}}</span>{{range .MarketValues}}<span class="{{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{money .Amount}} {{.Currency}}</span>{{end}}</span>
-        <span class="map-value-set" data-map-value="cost" hidden><span>{{percent .Exposure}}</span>{{if .CostChangeAvailable}}{{range .ProfitValues}}<span class="{{if gt .Amount 0.0}}positive{{else if lt .Amount 0.0}}negative{{else}}neutral{{end}}">{{signedMoney .Amount}} {{.Currency}}</span>{{end}}{{else}}<span class="muted">Unavailable</span>{{end}}</span>
+      {{range .Tickers}}<div class="sector-row ticker-row grid min-h-[42px] grid-cols-[minmax(0,1fr)_minmax(130px,.9fr)] items-start gap-3 border-b border-white/[0.04] py-[7px] text-[.72rem] text-[#aeb9c8] max-[600px]:grid-cols-[minmax(0,1fr)_minmax(100px,.9fr)] max-[600px]:gap-2" data-daily-color="{{.Color}}" data-cost-color="{{.CostColor}}" hidden>
+        <span class="flex min-w-0 items-center gap-2 overflow-hidden text-ellipsis whitespace-nowrap"><i class="sector-swatch size-2 shrink-0 rounded-[3px]" style="background: {{.Color}}"></i>{{.Symbol}}</span>
+        <span class="grid min-w-0 gap-[2px] text-right text-[.68rem] tabular-nums [&>span]:overflow-hidden [&>span]:text-ellipsis [&>span]:whitespace-nowrap" data-map-value="daily"><span class="text-[#9aa8b9]">{{percent .Exposure}} | {{.DailyLabel}}</span>{{range .MarketValues}}<span class="{{if gt .Amount 0.0}}text-dashboard-green{{else if lt .Amount 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}}">{{money .Amount}} {{.Currency}}</span>{{end}}</span>
+        <span class="grid min-w-0 gap-[2px] text-right text-[.68rem] tabular-nums [&>span]:overflow-hidden [&>span]:text-ellipsis [&>span]:whitespace-nowrap" data-map-value="cost" hidden><span class="text-[#9aa8b9]">{{percent .Exposure}}</span>{{if .CostChangeAvailable}}{{range .ProfitValues}}<span class="{{if gt .Amount 0.0}}text-dashboard-green{{else if lt .Amount 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}}">{{signedMoney .Amount}} {{.Currency}}</span>{{end}}{{else}}<span class="text-[#7a899d]">Unavailable</span>{{end}}</span>
       </div>{{end}}
     </div>
-    <div class="performance-key" aria-label="Performance colors">{{range .PerformanceKey}}<span><i class="sector-swatch" style="background: {{.Color}}"></i>{{.Label}}</span>{{end}}<span data-scale-label>{{.ScaleLabel}}</span></div>
-    <p class="chart-note" data-sector-note>Tile area shows gross exposure. Daily change uses current quantities and FX.</p>
+    <div class="-mt-1 mb-[10px] flex flex-wrap gap-[14px] text-[.65rem] text-[#8190a4]" aria-label="Performance colors">{{range .PerformanceKey}}<span class="inline-flex items-center gap-[6px]"><i class="sector-swatch size-2 rounded-[3px]" style="background: {{.Color}}"></i>{{.Label}}</span>{{end}}<span data-scale-label>{{.ScaleLabel}}</span></div>
+    <p class="mt-3 text-[.68rem] text-[#738196]" data-sector-note>Tile area shows gross exposure. Daily change uses current quantities and FX.</p>
   </section>
 </div>
 
-<section class="panel-card positions-panel">
-  <div class="panel-heading"><div><p class="section-kicker">DETAIL</p><h2>Positions</h2></div><span class="panel-meta">{{len .Rows}} total</span></div>
-  <div class="table-scroll"><table>
-    <thead><tr><th scope="col">Asset</th><th scope="col">Sector</th><th scope="col">Native value</th><th scope="col">Base value</th><th scope="col">Weight</th><th scope="col">Status</th></tr></thead>
-    <tbody>
-      {{range .Rows}}<tr><td><strong class="ticker">{{.Symbol}}</strong></td><td>{{.Sector}}</td><td>{{if .NativeAvailable}}<span class="{{if gt .Native 0.0}}positive{{else if lt .Native 0.0}}negative{{else}}neutral{{end}}">{{money .Native}}</span> <span class="currency">{{.Currency}}</span>{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .BaseAvailable}}<span class="{{if gt .Base 0.0}}positive{{else if lt .Base 0.0}}negative{{else}}neutral{{end}}">{{money .Base}}</span> <span class="currency">{{$.Base}}</span>{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .BaseAvailable}}{{percent .Exposure}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .Status}}<span class="status-pill">{{.Status}}</span>{{else}}<span class="muted">Live</span>{{end}}</td></tr>
-      {{else}}<tr><td class="empty-state" colspan="6">{{if eq .Status "Waiting for quotes"}}Waiting for quote data{{else if eq .Status "No open holdings in this watchlist"}}No open holdings in this watchlist{{else}}No open holdings{{end}}</td></tr>{{end}}
+<section class="positions-panel min-w-0 rounded-[13px] border border-[#243143] bg-[linear-gradient(145deg,#141e2b,#101722)] px-5 pt-5 pb-2 shadow-[0_12px_32px_#00000012] max-[600px]:rounded-[11px] max-[600px]:px-2 max-[600px]:pt-[14px] max-[600px]:pb-[6px]">
+  <div class="mb-[14px] flex items-center justify-between gap-3"><div><p class="mb-[3px] text-[.63rem] font-extrabold tracking-[.13em] text-[#71849a]">DETAIL</p><h2 class="text-base font-semibold tracking-[-.015em] text-[#e8edf5]">Positions</h2></div><span class="text-[.72rem] text-[#8190a4]">{{len .Rows}} total</span></div>
+  <div class="table-scroll -mx-[2px] overflow-x-auto"><table class="w-full border-collapse text-left text-[.78rem] tabular-nums max-[600px]:min-w-[680px] max-[600px]:text-[.73rem]">
+    <thead><tr><th class="whitespace-nowrap border-b border-[#2b394b] px-3 py-[10px] text-[.66rem] font-semibold uppercase tracking-[.07em] text-[#8291a5] max-[600px]:px-[9px]" scope="col">Asset</th><th class="whitespace-nowrap border-b border-[#2b394b] px-3 py-[10px] text-[.66rem] font-semibold uppercase tracking-[.07em] text-[#8291a5] max-[600px]:px-[9px]" scope="col">Sector</th><th class="whitespace-nowrap border-b border-[#2b394b] px-3 py-[10px] text-[.66rem] font-semibold uppercase tracking-[.07em] text-[#8291a5] max-[600px]:px-[9px]" scope="col">Native value</th><th class="whitespace-nowrap border-b border-[#2b394b] px-3 py-[10px] text-[.66rem] font-semibold uppercase tracking-[.07em] text-[#8291a5] max-[600px]:px-[9px]" scope="col">Base value</th><th class="whitespace-nowrap border-b border-[#2b394b] px-3 py-[10px] text-[.66rem] font-semibold uppercase tracking-[.07em] text-[#8291a5] max-[600px]:px-[9px]" scope="col">Weight</th><th class="whitespace-nowrap border-b border-[#2b394b] px-3 py-[10px] text-[.66rem] font-semibold uppercase tracking-[.07em] text-[#8291a5] max-[600px]:px-[9px]" scope="col">Status</th></tr></thead>
+    <tbody class="[&_tr:hover]:bg-white/[0.03] [&_td]:border-b [&_td]:border-white/[0.04] [&_td]:px-3 [&_td]:py-3 [&_td]:whitespace-nowrap [&_td]:text-[#b7c2d0] max-[600px]:[&_td]:px-[9px] max-[600px]:[&_td]:py-[10px]">
+      {{range .Rows}}<tr><td><strong class="ticker font-[680] text-[#e6edf5]">{{.Symbol}}</strong></td><td>{{.Sector}}</td><td>{{if .NativeAvailable}}<span class="{{if gt .Native 0.0}}text-dashboard-green{{else if lt .Native 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}}">{{money .Native}}</span> <span class="text-[.7rem] text-[#8190a4]">{{.Currency}}</span>{{else}}<span class="text-[#7a899d]">—</span>{{end}}</td><td>{{if .BaseAvailable}}<span class="{{if gt .Base 0.0}}text-dashboard-green{{else if lt .Base 0.0}}text-dashboard-red{{else}}text-[#c0cad6]{{end}}">{{money .Base}}</span> <span class="text-[.7rem] text-[#8190a4]">{{$.Base}}</span>{{else}}<span class="text-[#7a899d]">—</span>{{end}}</td><td>{{if .BaseAvailable}}{{percent .Exposure}}{{else}}<span class="text-[#7a899d]">—</span>{{end}}</td><td>{{if .Status}}<span class="inline-block max-w-[250px] overflow-hidden rounded-full border border-[#455167] px-2 py-[3px] align-middle text-ellipsis text-[.66rem] text-[#b5c1d0] max-[600px]:max-w-[180px]">{{.Status}}</span>{{else}}<span class="text-[#7a899d]">Live</span>{{end}}</td></tr>
+      {{else}}<tr><td class="px-[14px] py-7 text-center text-[#8795a8]" colspan="6">{{if eq .Status "Waiting for quotes"}}Waiting for quote data{{else if eq .Status "No open holdings in this watchlist"}}No open holdings in this watchlist{{else}}No open holdings{{end}}</td></tr>{{end}}
     </tbody>
   </table></div>
 </section>

@@ -9,21 +9,21 @@
   <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i" crossorigin="anonymous" defer></script>
   <script src="/static/dashboard.js" defer></script>
 </head>
-<body>
-  <main class="app-shell">
-    <header class="topbar">
-      <a class="brand" href="/" aria-label="Portfolio home"><span class="brand-mark" aria-hidden="true">U</span><span>URPHIN</span></a>
-      <form class="toolbar" method="get" hx-get="/" hx-target="#portfolio" hx-swap="outerHTML" hx-sync="this:replace">
+<body class="m-0 min-h-screen min-w-[320px] bg-[#0b1018] bg-[radial-gradient(ellipse_at_50%_-20%,#1b2a3c_0,#0b1018_58rem)] bg-fixed font-sans text-[15px] leading-[1.5] text-dashboard-text [color-scheme:dark] [font-synthesis:none] [text-rendering:optimizeLegibility]">
+  <main class="mx-auto w-[calc(100%-clamp(24px,5vw,96px))]">
+    <header class="flex h-[78px] items-center justify-between gap-5 border-b border-white/[0.07] max-[600px]:h-[68px]">
+      <a class="inline-flex items-center gap-[11px] text-[.78rem] font-extrabold tracking-[.2em] text-[#dce5f0] no-underline [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-dashboard-teal focus-visible:outline-offset-[3px] max-[600px]:gap-2 max-[600px]:text-[.68rem]" href="/" aria-label="Portfolio home"><span class="grid size-[30px] place-items-center rounded-[10px] border border-dashboard-teal/35 bg-dashboard-teal/7 text-dashboard-teal text-base tracking-normal max-[600px]:size-[27px]" aria-hidden="true">U</span><span>URPHIN</span></a>
+      <form class="flex items-center gap-[9px] max-[600px]:gap-[6px]" method="get" hx-get="/" hx-target="#portfolio" hx-swap="outerHTML" hx-sync="this:replace">
         <label class="sr-only" for="scope">Portfolio scope</label>
-        <select id="scope" name="scope">
+        <select class="min-h-[38px] min-w-[155px] rounded-[9px] border border-[#243143] bg-[#121b27] px-3 pr-[34px] text-dashboard-text [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-dashboard-teal focus-visible:outline-offset-[3px] max-[600px]:max-w-[44vw] max-[600px]:min-w-[118px] max-[600px]:px-[9px] max-[600px]:text-[.75rem]" id="scope" name="scope">
           <option value="__all" {{if eq .Scope "__all"}}selected{{end}}>All holdings</option>
           {{range .Lists}}<option value="list:{{.Name}}" {{if eq (printf "list:%s" .Name) $.Scope}}selected{{end}}>{{.Name}}</option>{{end}}
         </select>
-        <button class="refresh-button" name="refresh" value="1" aria-label="Refresh portfolio"><span aria-hidden="true">↻</span><span>Refresh</span></button>
+        <button class="inline-flex min-h-[38px] cursor-pointer items-center gap-2 rounded-[9px] border border-[#243143] bg-[#121b27] px-[13px] text-dashboard-text transition-[border-color,background-color] duration-150 motion-reduce:duration-[.01ms] hover:border-[#486177] hover:bg-[#182536] [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-dashboard-teal focus-visible:outline-offset-[3px] max-[600px]:size-[38px] max-[600px]:justify-center max-[600px]:p-0" name="refresh" value="1" aria-label="Refresh portfolio"><span class="text-[1.15rem] leading-none text-dashboard-teal" aria-hidden="true">↻</span><span class="max-[600px]:hidden">Refresh</span></button>
       </form>
     </header>
     {{template "wrapper" .}}
-    <footer class="page-footer"><span>Portfolio monitoring</span><span>Values shown in {{.Base}}</span></footer>
+    <footer class="flex justify-between gap-5 px-[2px] pt-[18px] pb-[26px] text-[.68rem] text-[#607086] max-[600px]:text-[.62rem]"><span>Portfolio monitoring</span><span>Values shown in {{.Base}}</span></footer>
   </main>
 </body>
 </html>

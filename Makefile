@@ -1,7 +1,11 @@
-.PHONY: all public extension test fmt vet check clean antlr-public antlr-ext
+.PHONY: all public extension test fmt vet check clean antlr-public antlr-ext dashboard-css
 
 APP_NAME := urphin
 BUILD_DIR := build
+TAILWIND_VERSION := 4.3.5
+DASHBOARD_CSS := tui/dashboard/build/dashboard.css
+DASHBOARD_CSS_INPUT := tui/dashboard/tailwind.css
+DASHBOARD_CSS_SOURCES := $(wildcard tui/dashboard/templates/*.html) tui/dashboard/static/dashboard.js
 
 all: check public
 
@@ -13,13 +17,20 @@ antlr-ext:
 	@test -d extension || (echo "Error: extension submodule is missing"; exit 1)
 	./antlr_generate.sh extension
 
+dashboard-css: $(DASHBOARD_CSS)
+
+$(DASHBOARD_CSS): $(DASHBOARD_CSS_INPUT) $(DASHBOARD_CSS_SOURCES) Makefile
+	mkdir -p $(@D)
+	npx --yes --package=tailwindcss@$(TAILWIND_VERSION) --package=@tailwindcss/cli@$(TAILWIND_VERSION) -c 'NODE_PATH="$$(dirname "$$(dirname "$$(command -v tailwindcss)")")" tailwindcss -i $(DASHBOARD_CSS_INPUT) -o $@ --minify'
+	touch $@
+
 # Build without the extensions submodule
-public: antlr-public
+public: antlr-public dashboard-css
 	mkdir -p $(BUILD_DIR)
 	go build -tags public -o $(BUILD_DIR)/$(APP_NAME) ./tui
 
 # Build with the extensions submodule
-build-extension: antlr-ext
+build-extension: antlr-ext dashboard-css
 	mkdir -p $(BUILD_DIR)
 	go build -tags extension -o $(BUILD_DIR)/$(APP_NAME)-ext ./tui
 
@@ -29,7 +40,7 @@ strip: build-extension
 extension: strip
 
 # Run all tests
-test:
+test: dashboard-css
 	go test $$(go list ./... | grep -v '/extension/')
 	@if [ -d extension ] && [ -n "$$(ls -A extension)" ]; then go test -tags extension ./extension/...; fi
 
@@ -51,5 +62,5 @@ check: fmt-check test vet
 
 # Remove build artifacts
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -rf $(BUILD_DIR) tui/dashboard/build
 
