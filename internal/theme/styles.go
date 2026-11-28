@@ -167,6 +167,9 @@ func FormatChangeWithAvailability(s Styles, amount, percent float64, text string
 		return s.TextLabel("N/A")
 	}
 	if amount == 0 {
+		if s.marketColor != nil {
+			return s.TextPrice(0, text)
+		}
 		return s.TextLight(text)
 	}
 	glyph, direction := "↑ ", 1.0
