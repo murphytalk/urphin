@@ -22,10 +22,10 @@ func TestFixedScaleAndCurves(t *testing.T) {
 		}
 	}
 	linear, _ := New(Config{Curve: "linear"})
-	if got := linear.Color(2, "#263342"); got != "#178528" {
+	if got := linear.Color(2, "#263342"); got != "#558e55" {
 		t.Fatalf("linear 2%% = %s", got)
 	}
-	if got := linear.Color(-2, "#263342"); got != "#7d1f28" {
+	if got := linear.Color(-2, "#263342"); got != "#8e5555" {
 		t.Fatalf("linear -2%% = %s", got)
 	}
 	if got := linear.Color(math.NaN(), "#263342"); got != "#263342" {
@@ -41,11 +41,31 @@ func TestPaletteValidation(t *testing.T) {
 	}
 }
 
+func TestTanhUsesDocumentedScale(t *testing.T) {
+	want := []struct{ percent, intensity float64 }{{.05, 0}, {.1, .033}, {.4, .132}, {2, .593}, {3, .791}, {5, 1}, {100, 1}}
+	for _, test := range want {
+		if got := intensity(test.percent, 5, "tanh"); math.Abs(got-test.intensity) > .001 {
+			t.Errorf("intensity(%v) = %.3f; want %.3f", test.percent, got, test.intensity)
+		}
+	}
+}
+
 func TestValidation(t *testing.T) {
 	zero := 0.0
 	for _, cfg := range []Config{{CapPercent: &zero}, {Curve: "bad"}, {CapPercent: func() *float64 { x := math.NaN(); return &x }()}} {
 		if _, err := New(cfg); err == nil {
 			t.Fatalf("accepted invalid config: %+v", cfg)
 		}
+	}
+}
+
+func TestCustomCap(t *testing.T) {
+	cap := 10.0
+	r, err := New(Config{CapPercent: &cap, Curve: "linear"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.CapPercent() != 10 || r.Curve() != "linear" || intensity(5, r.CapPercent(), r.Curve()) != .5 {
+		t.Fatalf("custom settings not applied: cap=%v curve=%s", r.CapPercent(), r.Curve())
 	}
 }

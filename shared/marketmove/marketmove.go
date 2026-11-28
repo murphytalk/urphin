@@ -23,6 +23,7 @@ type Resolver struct {
 	cap      float64
 	curve    string
 	up, down colorful.Color
+	valid    bool
 }
 
 func Default() Resolver {
@@ -64,8 +65,10 @@ func New(config Config) (Resolver, error) {
 	if err != nil {
 		return Resolver{}, fmt.Errorf("embedded themes/default.yaml: default.price_move_down_max: %w", err)
 	}
-	return Resolver{cap: cap, curve: curve, up: up, down: down}, nil
+	return Resolver{cap: cap, curve: curve, up: up, down: down, valid: true}, nil
 }
+
+func (r Resolver) Valid() bool { return r.valid }
 
 func parsePalette(data []byte, source string) (string, string, error) {
 	var entries map[string]map[string]string
@@ -104,13 +107,7 @@ func (r Resolver) Color(percent float64, neutral string) string {
 	if math.IsNaN(percent) || math.IsInf(percent, 0) || math.Abs(percent) <= DeadZone {
 		return neutral
 	}
-	x := math.Min(math.Abs(percent)/r.cap, 1)
-	switch r.curve {
-	case "sqrt":
-		x = math.Sqrt(x)
-	case "tanh":
-		x = math.Tanh(3*x) / math.Tanh(3)
-	}
+	x := intensity(percent, r.cap, r.curve)
 	endpoint := r.up
 	if percent < 0 {
 		endpoint = r.down
@@ -119,5 +116,25 @@ func (r Resolver) Color(percent float64, neutral string) string {
 	if err != nil {
 		base = colorful.Color{R: 0.2, G: 0.25, B: 0.32}
 	}
-	return base.BlendRgb(endpoint, x).Hex()
+	if x == 0 {
+		return base.Hex()
+	}
+	h, saturation, value := endpoint.Hsv()
+	_, _, baseValue := base.Hsv()
+	return colorful.Hsv(h, saturation*x, baseValue+(value-baseValue)*x).Hex()
+}
+
+func intensity(percent, cap float64, curve string) float64 {
+	if cap <= DeadZone || math.IsNaN(percent) || math.IsInf(percent, 0) || math.Abs(percent) <= DeadZone {
+		return 0
+	}
+	x := math.Min(math.Abs(percent)/cap, 1)
+	switch curve {
+	case "sqrt":
+		return math.Sqrt(x)
+	case "tanh":
+		return math.Tanh(1.5*x) / math.Tanh(1.5)
+	default:
+		return x
+	}
 }
