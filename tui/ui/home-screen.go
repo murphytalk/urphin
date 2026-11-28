@@ -917,6 +917,7 @@ func (m *Model) setCommandCursor(view *tea.View) {
 }
 
 func (m *Model) footer() string {
+	m.syncDashboardPrompt()
 	summaryMode := "F3 Summary: Follow"
 	if !m.app.Settings.FollowWatchlist {
 		summaryMode = "F3 Summary: Portfolio"
@@ -965,6 +966,21 @@ func (m *Model) footer() string {
 		return left + strings.Repeat(" ", max(1, m.width-ansi.StringWidth(left)-ansi.StringWidth(right))) + right
 	}
 	return m.app.Styles.TextLight(text) + feed
+}
+
+func (m *Model) syncDashboardPrompt() {
+	prompt := "> "
+	if m.app.Dashboard != nil && m.app.Dashboard.Running() {
+		prompt = "🧭 > "
+	}
+	if m.commandInput.Prompt == prompt {
+		return
+	}
+	m.commandInput.Prompt = prompt
+	if m.commandVisible() {
+		region := min(48, m.width/2, max(0, m.width-ansi.StringWidth("F10 Exit")-1))
+		m.commandInput.SetWidth(max(1, region-ansi.StringWidth(prompt)-1))
+	}
 }
 
 func (m *Model) marketDataFeedName() string {
