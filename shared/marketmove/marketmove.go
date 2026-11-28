@@ -17,12 +17,14 @@ const moveNeutralValue = 136.0 / 255.0
 var paletteFiles embed.FS
 
 type Config struct {
-	CapPercent *float64 `yaml:"market-move-cap-percent"`
-	Curve      string   `yaml:"market-move-curve"`
+	ValueCapPercent *float64 `yaml:"market-move-value-cap-percent"`
+	DailyCapPercent *float64 `yaml:"market-move-daily-cap-percent"`
+	Curve           string   `yaml:"market-move-curve"`
 }
 
 type Resolver struct {
-	cap      float64
+	valueCap float64
+	dailyCap float64
 	curve    string
 	up, down colorful.Color
 	valid    bool
@@ -37,12 +39,20 @@ func Default() Resolver {
 }
 
 func New(config Config) (Resolver, error) {
-	cap := 5.0
-	if config.CapPercent != nil {
-		cap = *config.CapPercent
+	valueCap, dailyCap := 10.0, 1.0
+	if config.ValueCapPercent != nil {
+		valueCap = *config.ValueCapPercent
 	}
-	if math.IsNaN(cap) || math.IsInf(cap, 0) || cap <= DeadZone {
-		return Resolver{}, fmt.Errorf("app.market-move-cap-percent must be finite and greater than %.2f", DeadZone)
+	if config.DailyCapPercent != nil {
+		dailyCap = *config.DailyCapPercent
+	}
+	for _, setting := range []struct {
+		name  string
+		value float64
+	}{{"app.market-move-value-cap-percent", valueCap}, {"app.market-move-daily-cap-percent", dailyCap}} {
+		if math.IsNaN(setting.value) || math.IsInf(setting.value, 0) || setting.value <= DeadZone {
+			return Resolver{}, fmt.Errorf("%s must be finite and greater than %.2f", setting.name, DeadZone)
+		}
 	}
 	curve := config.Curve
 	if curve == "" {
@@ -67,7 +77,7 @@ func New(config Config) (Resolver, error) {
 	if err != nil {
 		return Resolver{}, fmt.Errorf("embedded themes/default.yaml: default.price_move_down_max: %w", err)
 	}
-	return Resolver{cap: cap, curve: curve, up: up, down: down, valid: true}, nil
+	return Resolver{valueCap: valueCap, dailyCap: dailyCap, curve: curve, up: up, down: down, valid: true}, nil
 }
 
 func (r Resolver) Valid() bool { return r.valid }
@@ -93,23 +103,24 @@ func parsePalette(data []byte, source string) (string, string, error) {
 	return up, down, nil
 }
 
-func (r Resolver) CapPercent() float64 { return r.cap }
-func (r Resolver) Curve() string       { return r.curve }
+func (r Resolver) DailyCapPercent() float64 { return r.dailyCap }
+func (r Resolver) ValueCapPercent() float64 { return r.valueCap }
+func (r Resolver) Curve() string            { return r.curve }
 
-func (r Resolver) ColorForBackground(percent float64, dark bool) string {
-	neutral := "#666666"
-	if dark {
-		neutral = "#b8b8b8"
-	}
-	return r.Color(percent, neutral)
+// ColorDaily returns an HTML hex fill for a finite daily percentage, or neutral otherwise.
+func (r Resolver) ColorDaily(percent float64, neutral string) string {
+	return r.color(percent, neutral, r.dailyCap)
 }
 
-// Color returns an HTML hex fill for a finite percentage, or neutral otherwise.
-func (r Resolver) Color(percent float64, neutral string) string {
+func (r Resolver) ColorValue(percent float64, neutral string) string {
+	return r.color(percent, neutral, r.valueCap)
+}
+
+func (r Resolver) color(percent float64, neutral string, cap float64) string {
 	if math.IsNaN(percent) || math.IsInf(percent, 0) || math.Abs(percent) <= DeadZone {
 		return neutral
 	}
-	x := intensity(percent, r.cap, r.curve)
+	x := intensity(percent, cap, r.curve)
 	endpoint := r.up
 	if percent < 0 {
 		endpoint = r.down

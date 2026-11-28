@@ -240,18 +240,18 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 		if sector.DailyChangeAvailable {
 			percent = sector.DailyChange
 		}
-		fill := s.market.Color(percent, "#263342")
+		fill := s.market.ColorDaily(percent, "#263342")
 		textColor := "#ffffff"
 		if luminance(fill) > 0.179 {
 			textColor = "#000000"
 		}
 		sectors = append(sectors, dashboardSector{DashboardSector: sector, Color: fill, TextColor: textColor})
 	}
-	neutral := s.market.Color(math.NaN(), "#263342")
-	key := []performanceKey{{"Down", s.market.Color(-s.market.CapPercent(), "#263342")}, {"Flat", neutral}, {"Up", s.market.Color(s.market.CapPercent(), "#263342")}, {"Unavailable", neutral}}
+	neutral := s.market.ColorDaily(math.NaN(), "#263342")
+	key := []performanceKey{{"Down", s.market.ColorDaily(-s.market.DailyCapPercent(), "#263342")}, {"Flat", neutral}, {"Up", s.market.ColorDaily(s.market.DailyCapPercent(), "#263342")}, {"Unavailable", neutral}}
 	v := view{Lists: snapshot.Lists, Rows: result.Rows, Base: s.base, GrossBase: result.GrossBase,
 		Scope: scope, ScopeLabel: label, Sectors: sectors, PerformanceKey: key,
-		ScaleLabel: fmt.Sprintf("Scale ±%.2f%% · %s · neutral ≤ %.2f%%", s.market.CapPercent(), s.market.Curve(), marketmove.DeadZone), Partial: result.Partial,
+		ScaleLabel: fmt.Sprintf("Daily scale ±%.2f%% · %s · neutral ≤ %.2f%%", s.market.DailyCapPercent(), s.market.Curve(), marketmove.DeadZone), Partial: result.Partial,
 		StreamURL: "/events?" + url.Values{"scope": {scope}}.Encode()}
 	if snapshot.Status != nil {
 		v.Status = snapshot.Status.Error()

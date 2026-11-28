@@ -76,11 +76,14 @@ and dashboard, independent of watchlist membership and daily extremes. Configure
 
 ```yaml
 app:
-  market-move-cap-percent: 5 # default; positive percentage points
-  market-move-curve: tanh     # linear, sqrt, or tanh; default tanh
+  market-move-value-cap-percent: 10 # cost/P&L changes; positive percentage points
+  market-move-daily-cap-percent: 1  # daily quote and sector moves
+  market-move-curve: tanh           # linear, sqrt, or tanh; default tanh
 ```
 
-Intensity is `min(abs(change) / cap, 1)`, transformed by the selected curve:
+Value-vs-cost changes default to a ±10% cap. Daily price changes default to ±1%.
+Both use the same curve and dead zone. The older `market-move-cap-percent` key
+is no longer used. Intensity is `min(abs(change) / the relevant cap, 1)`, transformed by the selected curve:
 linear uses `x`, sqrt uses `sqrt(x)`, and tanh uses `tanh(1.5x)/tanh(1.5)`. Values
 at or below 0.05% use neutral color; larger values saturate at the configured
 cap. The dead zone affects color only: signed values and arrows remain visible.

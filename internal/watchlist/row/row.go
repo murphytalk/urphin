@@ -378,7 +378,7 @@ func textPosition(asset *c.Asset, styles theme.Styles) string {
 		} else {
 			text += " (N/A)"
 		}
-		positionChange = theme.FormatChangeWithAvailability(styles, change.Amount, change.Percent, text, asset.Position.UnitCost*asset.Position.Quantity > 0)
+		positionChange = theme.FormatValueChangeWithAvailability(styles, change.Amount, change.Percent, text, asset.Position.UnitCost*asset.Position.Quantity > 0)
 	}
 
 	return positionValue +
@@ -456,7 +456,7 @@ func textPositionExtended(asset *c.Asset, styles theme.Styles) string {
 		if cost != 0 {
 			percent = 100 * change / math.Abs(cost)
 		}
-		return theme.FormatChange(styles, change, percent, text)
+		return theme.FormatValueChange(styles, change, percent, text)
 	}
 	return costText(asset.Position.UnitCost) +
 		"\n" +
