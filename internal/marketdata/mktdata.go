@@ -450,7 +450,7 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 		o.beginCleanup(fmt.Errorf("start Yahoo currency-rate monitor: %w", err))
 		return nil
 	}
-	if err := requestFxPairRates(o.ctx, cloneSymbols(o.fxPairSet), o.targetCurrency, o.fxRequests, o.fxPairRequests); err != nil {
+	if err := requestFxPairRates(o.ctx, o.uncoveredFXPairs(cloneSymbols(o.fxPairSet)), o.targetCurrency, o.fxRequests, o.fxPairRequests); err != nil {
 		slog.Warn("Queue initial FX rate request", "error", err)
 	}
 
