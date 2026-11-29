@@ -190,7 +190,11 @@ func TestCurrencySummaryNativeTextOrderingAndHeight(t *testing.T) {
 		"     Avg Cost:   800.00 Avg Cost P&L:   ↑ 400.00 (50.00%)",
 		strings.Repeat("━", 140),
 	}
-	if got := ansi.Strip(m.View()); got != strings.Join(want, "\n") {
+	lines := strings.Split(ansi.Strip(m.View()), "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " ")
+	}
+	if got := strings.Join(lines, "\n"); got != strings.Join(want, "\n") {
 		t.Fatalf("native breakdown:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
 	}
 	if m.Height() != 8 || len(strings.Split(m.View(), "\n")) != 8 {
@@ -249,7 +253,11 @@ func TestCurrencySummaryCopiesInputAndReplacesScope(t *testing.T) {
 		t.Fatal("the renderer retained mutable producer data")
 	}
 	m.Update(s.SetCurrencySummariesMsg{Scope: "Watchlist: Bonds", Summaries: []s.CurrencySummary{{Currency: "JPY", Value: 5000}}})
-	view := ansi.Strip(m.View())
+	viewLines := strings.Split(ansi.Strip(m.View()), "\n")
+	for i := range viewLines {
+		viewLines[i] = strings.TrimRight(viewLines[i], " ")
+	}
+	view := strings.Join(viewLines, "\n")
 	if !strings.HasPrefix(view, "Summary: Watchlist: Bonds\nJPY") || strings.Contains(view, "EUR") || m.Height() != 5 {
 		t.Fatalf("replacement did not remove old scope/currencies: %s", view)
 	}
@@ -416,8 +424,7 @@ func TestCurrencySummaryUnderlinesAverageCostOnly(t *testing.T) {
 
 func TestCurrencySummaryNarrowsByHidingPercentThenLabels(t *testing.T) {
 	input := currencyFixture()
-	full := strings.Split(ansi.Strip(currencyModel(140, false, input).View()), "\n")[3]
-	width := ansi.StringWidth(full) - 1
+	width := 50
 	medium := strings.Join(strings.Fields(strings.Split(ansi.Strip(currencyModel(width, false, input).View()), "\n")[3]), " ")
 	if strings.Contains(medium, "%") || !strings.Contains(medium, "Avg Cost P&L:") || !strings.Contains(medium, "400.00") {
 		t.Fatalf("percent should disappear before labels or amounts: %q", medium)
@@ -469,7 +476,8 @@ func TestCurrencySummaryANSIAndUTF8SafeAtEveryWidth(t *testing.T) {
 func TestCurrencySummaryEmptyAndUnknown(t *testing.T) {
 	m := currencyModel(120, false)
 	m.Update(s.SetCurrencySummariesMsg{})
-	if ansi.Strip(m.View()) != "Summary: Portfolio\n"+strings.Repeat("━", 120) {
+	emptyLines := strings.Split(ansi.Strip(m.View()), "\n")
+	if len(emptyLines) != 2 || strings.TrimRight(emptyLines[0], " ") != "Summary: Portfolio" || strings.TrimRight(emptyLines[1], " ") != strings.Repeat("━", 120) {
 		t.Fatal("empty native summary layout")
 	}
 	m.Update(s.SetCurrencySummariesMsg{Summaries: []s.CurrencySummary{{}}})

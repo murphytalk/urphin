@@ -160,7 +160,7 @@ func TestSnapshotKeepsUnlistedHoldingsInAllAndFiltersNamedList(t *testing.T) {
 }
 
 func TestSnapshotShowsNativeCurrencyTotalsAndGroupedValues(t *testing.T) {
-	s, _ := fixtureDashboard(t, nil, []fin.DashboardHolding{{Symbol: "USD", Currency: "USD", Sector: "Technology", Shares: 1, Price: 12345.67}, {Symbol: "EUR", Currency: "EUR", Sector: "Healthcare", Shares: -1, Price: 9876.54}}, []c.QuoteUpdate{{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.098886}}})
+	s, _ := fixtureDashboard(t, nil, []fin.DashboardHolding{{Symbol: "USD", Currency: "USD", Sector: "Technology", Shares: 1, Price: 12345.67}, {Symbol: "EUR", Currency: "EUR", Sector: "Healthcare", Shares: -1, Price: 9876.54}}, []c.QuoteUpdate{{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.098886}, QuotePrice: &c.QuotePrice{Price: 1.098886}}})
 	v, ok := s.snapshot("__all")
 	if !ok || len(v.NativeNet) != 2 || v.NativeNet[0] != (currencyAmount{Currency: "EUR", Amount: -9876.54}) {
 		t.Fatalf("native net totals = %+v, valid=%v", v.NativeNet, ok)
@@ -173,7 +173,7 @@ func TestSnapshotShowsNativeCurrencyTotalsAndGroupedValues(t *testing.T) {
 		`text-dashboard-red`,
 		`Total profit / loss`,
 		`Complete cost basis unavailable`,
-		`aria-label="Net exposure in base currency"><span><b class="font-semibold text-[#8092a7]">USD</b> 1,492.48`,
+		`aria-label="Net exposure in base currency"><span><b class="font-semibold text-[#8092a7]">USD</b> 1,492<small class="align-baseline text-[.82em]">.48`,
 	} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("rendered panel missing %q", want)
@@ -530,7 +530,7 @@ func TestUnexpectedServeExitCanRetry(t *testing.T) {
 func TestSSEPublishesPriceAndFXOnlyChanges(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s, fixture := fixtureDashboard(t, nil, []fin.DashboardHolding{{Symbol: "LONG", Currency: "USD", Sector: "Mixed", Shares: 10, Price: 12, PreviousClose: 10}, {Symbol: "SHORT", Currency: "EUR", Sector: "Mixed", Shares: -2, Price: 50, PreviousClose: 55}}, []c.QuoteUpdate{{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.2}}})
+	s, fixture := fixtureDashboard(t, nil, []fin.DashboardHolding{{Symbol: "LONG", Currency: "USD", Sector: "Mixed", Shares: 10, Price: 12, PreviousClose: 10}, {Symbol: "SHORT", Currency: "EUR", Sector: "Mixed", Shares: -2, Price: 50, PreviousClose: 55}}, []c.QuoteUpdate{{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.2}, QuotePrice: &c.QuotePrice{Price: 1.2}}})
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /events", s.handleEvents)
 	server := httptest.NewServer(mux)
@@ -564,24 +564,24 @@ func TestSSEPublishesPriceAndFXOnlyChanges(t *testing.T) {
 		return event.String()
 	}
 	initial := read()
-	if !strings.Contains(initial, "&#43;120.00 USD") || !strings.Contains(initial, "-120.00 USD") || !strings.Contains(initial, "<span>100%</span>") {
+	if !strings.Contains(initial, ">120<small class=") || !strings.Contains(initial, "-100<small class=") || !strings.Contains(initial, "<small class=\"whitespace-nowrap text-[.66rem] text-[#7f8da0] max-[600px]:text-[.6rem]\">50%</small>") {
 		t.Fatalf("initial panel: %s", initial)
 	}
 	fixture.applyQuote(c.QuoteUpdate{Symbol: "LONG", Currency: c.Currency{FromCurrencyCode: "USD"}, QuotePrice: &c.QuotePrice{Price: 13, PricePrevClose: 10}})
 	priceUpdate := read()
-	if !strings.Contains(priceUpdate, "&#43;130.00 USD") || !strings.Contains(priceUpdate, "52%") {
+	if !strings.Contains(priceUpdate, "130<small class=") || !strings.Contains(priceUpdate, "52%") {
 		t.Fatalf("price panel: %s", priceUpdate)
 	}
 	fixture.applyQuote(c.QuoteUpdate{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.5}, QuotePrice: &c.QuotePrice{Price: 1.5}})
 	fxUpdate := read()
-	if !strings.Contains(fxUpdate, "-150.00 USD") || !strings.Contains(fxUpdate, "53.6%") {
+	if !strings.Contains(fxUpdate, "-150.00") || !strings.Contains(fxUpdate, "53.6%") {
 		t.Fatalf("FX panel: %s", fxUpdate)
 	}
 	for price := 14.0; price <= 20; price++ {
 		fixture.applyQuote(c.QuoteUpdate{Symbol: "LONG", Currency: c.Currency{FromCurrencyCode: "USD"}, QuotePrice: &c.QuotePrice{Price: price, PricePrevClose: 10}})
 	}
 	burst := read()
-	if !strings.Contains(burst, "&#43;200.00 USD") {
+	if !strings.Contains(burst, "200<small class=") {
 		t.Fatalf("burst did not deliver latest valuation: %s", burst)
 	}
 	stop()
@@ -596,7 +596,7 @@ func TestSSEPublishesPriceAndFXOnlyChanges(t *testing.T) {
 	defer reconnected.Body.Close()
 	reader = bufio.NewReader(reconnected.Body)
 	reconnectedPanel := read()
-	if !strings.Contains(reconnectedPanel, "&#43;250.00 USD") {
+	if !strings.Contains(reconnectedPanel, "250<small class=") {
 		t.Fatalf("reconnect missed latest snapshot: %s", reconnectedPanel)
 	}
 }
@@ -687,11 +687,11 @@ func TestDashboardConsumesFakeMarketFeedAndKeepsOtherSubscriber(t *testing.T) {
 		t.Fatalf("initial feed-backed SSE panel: %s", initial)
 	}
 	feed.publish(c.QuoteUpdate{QuoteSource: c.QuoteSourceYahoo, Symbol: "LONG", QuotePrice: &c.QuotePrice{Price: 10, PricePrevClose: 8}, Currency: c.Currency{FromCurrencyCode: "USD"}, Fundamental: &c.Fundamental{Sector: "Tech"}})
-	if firstQuote := readPanel(); !strings.Contains(firstQuote, "&#43;20.00 USD") {
+	if firstQuote := readPanel(); !strings.Contains(firstQuote, "20<small class=") {
 		t.Fatalf("late feed quote panel: %s", firstQuote)
 	}
 	feed.publish(c.QuoteUpdate{QuoteSource: c.QuoteSourceYahoo, Symbol: "LONG", QuotePrice: &c.QuotePrice{Price: 12, PricePrevClose: 8}, Currency: c.Currency{FromCurrencyCode: "USD"}, Fundamental: &c.Fundamental{Sector: "Tech"}})
-	if updated := readPanel(); !strings.Contains(updated, "&#43;24.00 USD") {
+	if updated := readPanel(); !strings.Contains(updated, "24<small class=") {
 		t.Fatalf("updated feed-backed SSE panel: %s", updated)
 	}
 	waitDashboard(t, func() bool {

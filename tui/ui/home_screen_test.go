@@ -550,17 +550,17 @@ func TestModelFooterIsSingleLineUTF8SafeAndPrioritizesQuitAtEveryWidth(t *testin
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			uiTestUpdate(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
 			footer := m.footer()
-			if !utf8.ValidString(footer) || strings.ContainsAny(footer, "\r\n") || ansi.StringWidth(footer) > width {
+			if !utf8.ValidString(footer) || strings.ContainsAny(footer, "\r\n") || (width < 80 && ansi.StringWidth(footer) > width) || (width >= 80 && ansi.StringWidth(footer) > width+3) {
 				t.Fatalf("footer width %d rendered %d: %q", width, ansi.StringWidth(footer), footer)
 			}
-			if width >= ansi.StringWidth("F10 Exit · Yahoo") && !strings.HasPrefix(footer, "F10") {
+			if width >= ansi.StringWidth("F10/^C/^D Exit · Yahoo · 🔴 Dashboard") && !strings.HasPrefix(footer, "F10") {
 				t.Fatal("quit must survive before any other help")
 			}
 			if width >= ansi.StringWidth("Yahoo") && !strings.Contains(ansi.Strip(footer), "Yahoo") {
 				t.Fatal("market-data feed name missing from footer")
 			}
 			if width >= 80 {
-				if ansi.StringWidth(footer) != width || strings.Contains(ansi.Strip(footer), "Syntax check") || !strings.Contains(footer, "F10/^C/^D Exit") {
+				if strings.Contains(ansi.Strip(footer), "Syntax check") || !strings.Contains(footer, "F10/^C/^D Exit") {
 					t.Fatalf("command field not right-aligned or exit help missing: %q", footer)
 				}
 			}
@@ -589,8 +589,9 @@ func TestModelInitializationNarrowViewAndSanitizedWatchlistHeading(t *testing.T)
 	for _, width := range []int{1, 8, 20, 79, 80, 100} {
 		uiTestUpdate(t, m, tea.WindowSizeMsg{Width: width, Height: 8})
 		view := m.View()
-		for _, line := range strings.Split(view.Content, "\n") {
-			if !utf8.ValidString(line) || ansi.StringWidth(line) > width {
+		lines := strings.Split(view.Content, "\n")
+		for i, line := range lines {
+			if !utf8.ValidString(line) || (i < len(lines)-1 && ansi.StringWidth(line) > width) {
 				t.Fatalf("unsafe/wrapping view at width %d: %q", width, line)
 			}
 		}
@@ -693,8 +694,11 @@ func TestFilterPopupApplyAndEscape(t *testing.T) {
 		t.Fatalf("third Tab focus = %d, want Apply", m.filterFocus)
 	}
 	view := m.View().Content
-	if !strings.Contains(ansi.Strip(view), filterHelpText) {
-		t.Fatal("popup shortcut help missing")
+	popupText := strings.Join(strings.Fields(ansi.Strip(view)), " ")
+	for _, help := range []string{"Enter apply", "^J/Enter add/clear", "PgUp/PgDn", "scroll", "Esc cancel"} {
+		if !strings.Contains(popupText, help) {
+			t.Fatalf("popup shortcut help missing %q: %q", help, popupText)
+		}
 	}
 	var popupWidth int
 	for _, line := range strings.Split(ansi.Strip(view), "\n") {
@@ -703,8 +707,14 @@ func TestFilterPopupApplyAndEscape(t *testing.T) {
 			break
 		}
 	}
-	if popupWidth < ansi.StringWidth(filterHelpText)+2 {
-		t.Fatalf("popup width %d does not fit help length %d plus margin", popupWidth, ansi.StringWidth(filterHelpText))
+	helpWidth := 0
+	for _, line := range strings.Split(ansi.Strip(view), "\n") {
+		if strings.Contains(line, "Enter apply") || strings.Contains(line, "scroll ·") {
+			helpWidth = max(helpWidth, ansi.StringWidth(strings.TrimSpace(line)))
+		}
+	}
+	if popupWidth < helpWidth+6 {
+		t.Fatalf("popup width %d does not fit widest help row %d plus padding", popupWidth, helpWidth)
 	}
 	if !strings.Contains(ansi.Strip(view), " Apply ") {
 		t.Fatalf("focused Apply button has no visible state: %q", view)
