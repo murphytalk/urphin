@@ -827,7 +827,7 @@ func (m *Model) updateFilter(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		return m, m.applyFilter()
-	case "ctrl+enter":
+	case "ctrl+enter", "ctrl+j":
 		if m.filterFocus == 2 {
 			m.filterTickers = nil
 			m.filterEnabled = false
@@ -1107,7 +1107,7 @@ func (m *Model) filterView(view tea.View) tea.View {
 	return view
 }
 
-const filterHelpText = "Tab/⇧Tab focus · Space toggle · Enter apply · Ctrl+Enter add/clear · PgUp/PgDn scroll · Esc cancel"
+const filterHelpText = "Tab/⇧Tab focus · Space toggle · Enter apply · Ctrl+J/Ctrl+Enter add/clear · PgUp/PgDn scroll · Esc cancel"
 
 func (m *Model) filterPopupWidth() int {
 	width := 0
