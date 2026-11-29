@@ -156,5 +156,9 @@ func (m *Model) updateSummary() {
 			}
 		}
 	}
-	m.summary, _ = m.summary.Update(summary.SetCurrencySummariesMsg{Scope: scope, Summaries: currencies, FXRates: fxRates})
+	indexQuotes := make(map[string]c.QuotePrice, len(m.indexes))
+	for _, symbol := range m.indexes {
+		indexQuotes[symbol] = m.snapshot.Quotes[symbol].QuotePrice
+	}
+	m.summary, _ = m.summary.Update(summary.SetCurrencySummariesMsg{Scope: scope, Summaries: currencies, FXRates: fxRates, IndexQuotes: indexQuotes})
 }

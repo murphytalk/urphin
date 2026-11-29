@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 
 	backend "github.com/murphytalk/urphin/data/backend"
@@ -17,11 +18,12 @@ import (
 
 // Service owns one session's portfolio. Published snapshot collections are read-only.
 type Service struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	db     backend.DataBackend
-	fx     []string
-	gate   chan struct{}
+	ctx     context.Context
+	cancel  context.CancelFunc
+	db      backend.DataBackend
+	fx      []string
+	indexes []string
+	gate    chan struct{}
 
 	mu        sync.Mutex
 	snapshot  Snapshot
@@ -33,7 +35,7 @@ type Service struct {
 	workers   sync.WaitGroup
 }
 
-func New(ctx context.Context, db backend.DataBackend, pairs []string) (*Service, error) {
+func New(ctx context.Context, db backend.DataBackend, pairs, indexes []string) (*Service, error) {
 	snapshot, err := load(ctx, db, nil)
 	if err != nil {
 		return nil, err
@@ -45,8 +47,18 @@ func New(ctx context.Context, db backend.DataBackend, pairs []string) (*Service,
 		}
 	}
 	snapshot.FXPairs = fx
+	seen := make(map[string]struct{}, len(indexes))
+	for _, symbol := range indexes {
+		symbol = strings.TrimSpace(symbol)
+		if symbol != "" {
+			if _, exists := seen[symbol]; !exists {
+				seen[symbol] = struct{}{}
+				snapshot.Indexes = append(snapshot.Indexes, symbol)
+			}
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
-	return &Service{ctx: ctx, cancel: cancel, db: db, fx: fx, gate: make(chan struct{}, 1), snapshot: snapshot, changed: make(chan struct{})}, nil
+	return &Service{ctx: ctx, cancel: cancel, db: db, fx: fx, indexes: snapshot.Indexes, gate: make(chan struct{}, 1), snapshot: snapshot, changed: make(chan struct{})}, nil
 }
 
 // Observe captures a snapshot and a channel that closes on the next publication.
@@ -125,7 +137,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 			next.Quotes[symbol] = q
 		}
 	}
-	next.Revision, next.FXPairs = s.snapshot.Revision, s.fx
+	next.Revision, next.FXPairs, next.Indexes = s.snapshot.Revision, s.fx, s.indexes
 	s.snapshot = next
 	s.publishLocked()
 	return nil
@@ -157,15 +169,18 @@ func (s *Service) subscribeLocked(snapshot Snapshot, ctx context.Context) error 
 	if s.feed == nil {
 		return ctx.Err()
 	}
-	set := make(map[string]struct{}, len(snapshot.Symbols)+len(s.fx))
+	set := make(map[string]struct{}, len(snapshot.Symbols)+len(s.fx)+len(s.indexes))
 	for _, symbol := range snapshot.Symbols {
 		set[symbol] = struct{}{}
 	}
 	for _, symbol := range s.fx {
 		set[symbol] = struct{}{}
 	}
+	for _, symbol := range s.indexes {
+		set[symbol] = struct{}{}
+	}
 	demand := slices.Sorted(maps.Keys(set))
-	slog.Debug("Reconciling portfolio quote subscription", "portfolio_symbols", snapshot.Symbols, "fx_pairs", s.fx, "symbols", demand)
+	slog.Debug("Reconciling portfolio quote subscription", "portfolio_symbols", snapshot.Symbols, "fx_pairs", s.fx, "indexes", s.indexes, "symbols", demand)
 	visible := s.visible(snapshot)
 	if err := errors.Join(ctx.Err(), s.ctx.Err()); err != nil {
 		return err

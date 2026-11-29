@@ -93,7 +93,7 @@ func TestHomeAndDashboardSharePortfolioWithoutSharingSelection(t *testing.T) {
 	}
 	app := uiTestApp(db)
 	app.Settings.FollowWatchlist = false
-	app.Cfg = &c.Config{App: c.AppCfg{FxPairs: []string{"EURUSD"}, RandomMktData: true}}
+	app.Cfg = &c.Config{App: c.AppCfg{FxPairs: []string{"EURUSD"}, Index: []string{"^GSPC"}, RandomMktData: true}}
 	m, err := NewModel(t.Context(), app)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestHomeAndDashboardSharePortfolioWithoutSharingSelection(t *testing.T) {
 	feed := newSessionTestFeed(t)
 	provider := &sessionTestProvider{}
 	feed.RegisterMktDataFeed(c.QuoteSourceYahoo, provider)
-	if err := feed.Service.Start(mktdata.MktDataConfig{RandomMktData: true, FxPairs: app.Cfg.App.FxPairs, TargetCurrency: "USD", CachePath: t.TempDir()}); err != nil {
+	if err := feed.Service.Start(mktdata.MktDataConfig{RandomMktData: true, FxPairs: app.Cfg.App.FxPairs, Index: app.Cfg.App.Index, TargetCurrency: "USD", CachePath: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -115,11 +115,12 @@ func TestHomeAndDashboardSharePortfolioWithoutSharingSelection(t *testing.T) {
 	m.startPortfolio(feed)
 	provider.publish(uiTestQuote("A", "USD", 10, 9))
 	provider.publish(uiTestQuote("SHORT", "EUR", 13, 12))
+	provider.publish(c.NewQuoteUpdate(c.AssetQuote{Symbol: "^GSPC", QuotePrice: c.QuotePrice{Price: 5000, PricePrevClose: 4900}}, 0, 0))
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	for {
 		snapshot, changed := m.portfolio.Observe()
-		if snapshot.Quotes["A"].QuotePrice.Price == 10 && snapshot.Quotes["SHORT"].QuotePrice.Price == 13 && snapshot.FXRates()["EURUSD"] > 0 {
+		if snapshot.Quotes["A"].QuotePrice.Price == 10 && snapshot.Quotes["SHORT"].QuotePrice.Price == 13 && snapshot.FXRates()["EURUSD"] > 0 && snapshot.Quotes["^GSPC"].QuotePrice.Price == 5000 {
 			break
 		}
 		select {

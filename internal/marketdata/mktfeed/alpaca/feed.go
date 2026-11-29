@@ -79,6 +79,8 @@ type MktDataFeed struct {
 }
 
 func (m *MktDataFeed) SupportsCurrency(currency string) bool { return currency == "USD" }
+func (*MktDataFeed) SupportFx() bool                         { return false }
+func (*MktDataFeed) SupportIndex() bool                      { return false }
 
 var _ mktfeed.MktDataFeed = (*MktDataFeed)(nil)
 var _ mktfeed.OptionFeed = (*MktDataFeed)(nil)

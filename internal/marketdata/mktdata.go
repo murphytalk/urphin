@@ -136,6 +136,7 @@ type registry struct {
 	subscribers       map[*Subscription]struct{}
 	optionSubscribers map[*OptionSubscription]struct{}
 	fxPairSet         map[string]struct{}
+	indexSet          map[string]struct{}
 	fxQuotes          map[string]c.AssetQuote
 }
 
@@ -192,7 +193,7 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 		cleanup: make(chan cleanupResult, 1),
 		done:    make(chan struct{}),
 		registry: registry{state: state, subscribers: make(map[*Subscription]struct{}), optionSubscribers: make(map[*OptionSubscription]struct{}),
-			fxPairSet: make(map[string]struct{}), fxQuotes: make(map[string]c.AssetQuote)},
+			fxPairSet: make(map[string]struct{}), indexSet: make(map[string]struct{}), fxQuotes: make(map[string]c.AssetQuote)},
 		feeds:  make(map[c.QuoteSource]*providerRuntime),
 		prices: make(map[string]float64), fundamentals: make(map[string]Fundamental), optionPrices: make(map[c.Option]c.OptionQuote),
 		coveredSymbols: make(map[string]c.QuoteUpdate), coveredOptions: make(map[c.Option]struct{}),
@@ -256,9 +257,11 @@ func (m *Service) Stop() error {
 
 func cloneMktDataConfig(config mktfeed.MktDataConfig) mktfeed.MktDataConfig {
 	config.FxPairs = slices.Clone(config.FxPairs)
+	config.Index = slices.Clone(config.Index)
 	if config.Cfg != nil {
 		clone := *config.Cfg
 		clone.App.FxPairs = slices.Clone(config.Cfg.App.FxPairs)
+		clone.App.Index = slices.Clone(config.Cfg.App.Index)
 		clone.Postgres = maps.Clone(config.Cfg.Postgres)
 		config.Cfg = &clone
 	}
@@ -396,6 +399,12 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 			slog.Warn("Skipping invalid FX pair", "pair", pair)
 		} else {
 			o.fxPairSet[from+to] = struct{}{}
+		}
+	}
+	o.indexSet = make(map[string]struct{}, len(config.Index))
+	for _, symbol := range config.Index {
+		if symbol = strings.TrimSpace(symbol); symbol != "" {
+			o.indexSet[symbol] = struct{}{}
 		}
 	}
 	o.mktCache = cache.New(config.CachePath)

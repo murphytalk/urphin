@@ -89,6 +89,20 @@ type currencyLimitedFeed struct {
 }
 
 func (f *currencyLimitedFeed) SupportsCurrency(currency string) bool { return f.currencies[currency] }
+func (*currencyLimitedFeed) SupportFx() bool                         { return false }
+func (*currencyLimitedFeed) SupportIndex() bool                      { return false }
+
+type fxCapableFeed struct{ testMktDataFeed }
+
+func (*fxCapableFeed) SupportsCurrency(string) bool { return true }
+func (*fxCapableFeed) SupportFx() bool              { return true }
+func (*fxCapableFeed) SupportIndex() bool           { return false }
+
+type indexCapableFeed struct{ testMktDataFeed }
+
+func (*indexCapableFeed) SupportsCurrency(string) bool { return true }
+func (*indexCapableFeed) SupportFx() bool              { return false }
+func (*indexCapableFeed) SupportIndex() bool           { return true }
 
 func (f *testMktDataFeed) Start(context.Context) error {
 	f.mu.Lock()
@@ -832,18 +846,47 @@ func (f *testPeriodicFeed) periodicCallCount() int {
 
 func TestMktDataConfigIsClonedBeforeOwnerDispatch(t *testing.T) {
 	config := MktDataConfig{
-		FxPairs: []string{"EURUSD"},
+		FxPairs: []string{"EURUSD"}, Index: []string{"^GSPC"},
 		Cfg: &c.Config{
-			App:      c.AppCfg{FxPairs: []string{"USDJPY"}},
+			App:      c.AppCfg{FxPairs: []string{"USDJPY"}, Index: []string{"^DJI"}},
 			Postgres: map[string]string{"host": "localhost"},
 		},
 	}
 	clone := cloneMktDataConfig(config)
 	config.FxPairs[0] = "GBPUSD"
+	config.Index[0] = "^NDX"
 	config.Cfg.App.FxPairs[0] = "USDCAD"
+	config.Cfg.App.Index[0] = "^IXIC"
 	config.Cfg.Postgres["host"] = "changed"
-	if clone.FxPairs[0] != "EURUSD" || clone.Cfg.App.FxPairs[0] != "USDJPY" || clone.Cfg.Postgres["host"] != "localhost" {
+	if clone.FxPairs[0] != "EURUSD" || clone.Index[0] != "^GSPC" || clone.Cfg.App.FxPairs[0] != "USDJPY" || clone.Cfg.App.Index[0] != "^DJI" || clone.Cfg.Postgres["host"] != "localhost" {
 		t.Fatalf("owner config shares caller data: %+v", clone)
+	}
+}
+
+func TestConfiguredIndexesRouteByCapability(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		secondary mktfeed.MktDataFeed
+		want      []string
+	}{
+		{name: "unsupported", secondary: &testMktDataFeed{}},
+		{name: "supported", secondary: &indexCapableFeed{}, want: []string{"^DJI", "^GSPC"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			yahoo := &testMktDataFeed{}
+			service := newTestMktDataState(t, map[c.QuoteSource]mktfeed.MktDataFeed{
+				c.QuoteSourceYahoo: yahoo, c.QuoteSourceAlpaca: test.secondary,
+			}, lifecycleNew)
+			if err := service.Start(MktDataConfig{RandomMktData: true, Index: []string{" ^GSPC ", "", "^DJI", "^GSPC"}}); err != nil {
+				t.Fatal(err)
+			}
+			awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+				return !status.Pending && slices.Equal(status.AppliedSymbols, []string{"^DJI", "^GSPC"})
+			})
+			awaitProviderStatus(t, service, c.QuoteSourceAlpaca, func(status ProviderStatus) bool {
+				return !status.Pending && slices.Equal(status.AppliedSymbols, test.want)
+			})
+		})
 	}
 }
 
@@ -1850,6 +1893,43 @@ func TestFXSubscriptionDeliversCurrencyRateQuotes(t *testing.T) {
 			delete(waiting, quote.Symbol)
 		case <-timeout.C:
 			t.Fatalf("missing FX quotes: %v", waiting)
+		}
+	}
+}
+
+func TestFXSubscriptionRoutesYahooAndCapableSecondary(t *testing.T) {
+	yahoo := &testMktDataFeed{}
+	secondary := &fxCapableFeed{}
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{
+		c.QuoteSourceYahoo: yahoo, c.QuoteSourceAlpaca: secondary,
+	})
+	service.mu.Lock()
+	service.fxPairSet["EURUSD"] = struct{}{}
+	service.ctx = context.Background()
+	service.mu.Unlock()
+
+	sub, err := service.Service.Subscribe([]string{"EURUSD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	select {
+	case currencies := <-service.fxRequests:
+		if !slices.Equal(currencies, []string{"EUR"}) {
+			t.Fatalf("Yahoo FX currencies = %v, want [EUR]", currencies)
+		}
+	default:
+		t.Fatal("Yahoo FX rate request was not queued")
+	}
+
+	for source, want := range map[c.QuoteSource][]string{
+		c.QuoteSourceYahoo: {}, c.QuoteSourceAlpaca: {"EURUSD"},
+	} {
+		status := awaitProviderStatus(t, service, source, func(status ProviderStatus) bool {
+			return !status.Pending && slices.Equal(status.AppliedSymbols, want)
+		})
+		if status.LastError != nil {
+			t.Fatalf("%s FX subscription failed: %v", source, status.LastError)
 		}
 	}
 }

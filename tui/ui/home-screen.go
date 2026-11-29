@@ -47,6 +47,7 @@ type Model struct {
 	ctx                    context.Context
 	app                    setup.AppCtx
 	fxPairs                []string
+	indexes                []string
 	snapshot               portfolio.Snapshot
 	portfolio              *portfolio.Service
 	changed                <-chan struct{}
@@ -116,9 +117,11 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 		return nil, errors.New("UI requires a data backend and settings")
 	}
 	var fxPairConfigs []string
+	var indexConfigs []string
 	marketConfig := marketmove.Config{}
 	if app.Cfg != nil {
 		fxPairConfigs = app.Cfg.App.FxPairs
+		indexConfigs = app.Cfg.App.Index
 		marketConfig = marketmove.Config{
 			ValueCapPercent: app.Cfg.App.MarketMoveValueCapPercent,
 			DailyCapPercent: app.Cfg.App.MarketMoveDailyCapPercent,
@@ -129,7 +132,7 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	service, err := portfolio.New(ctx, app.Db, fxPairConfigs)
+	service, err := portfolio.New(ctx, app.Db, fxPairConfigs, indexConfigs)
 	if err != nil {
 		return nil, err
 	}
@@ -168,9 +171,9 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	}
 	marketStyles := theme.BuildMarketStyles(app.Styles, marketResolver, true, false)
 	m := &Model{
-		ctx: ctx, app: app, snapshot: snapshot, portfolio: service, changed: changed, fxPairs: fxPairs, selected: selected,
+		ctx: ctx, app: app, snapshot: snapshot, portfolio: service, changed: changed, fxPairs: fxPairs, indexes: snapshot.Indexes, selected: selected,
 		alert:    bubbleup.NewAlertModel(56, false, 6*time.Second).WithUnicodePrefix().WithAllowEscToClose().WithPosition(bubbleup.BottomRightPosition),
-		viewport: viewport.New(), summary: summary.NewModel(marketStyles, fxPairs), result: cmdview.NewModel(app.Styles),
+		viewport: viewport.New(), summary: summary.NewModel(marketStyles, fxPairs, snapshot.Indexes), result: cmdview.NewModel(app.Styles),
 		marketResolver: marketResolver, terminalDark: true,
 		watchlist: watchlist.NewModel(watchlist.Config{
 			Sort: app.Settings.Sort, Separate: app.Settings.Separate, ShowPositions: app.Settings.ShowPositions,

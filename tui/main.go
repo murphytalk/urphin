@@ -279,7 +279,7 @@ func run() (code int) {
 		ctx.Db = databackend
 		marketData := mktdata.NewMktDataWithQuoteQueueSize(ctx.Cfg.App.MktFeed.QuoteQueueSize)
 		start := func() error {
-			return marketData.Start(mktdata.MktDataConfig{CachePath: ctx.Cfg.App.Cache, TargetCurrency: ctx.Settings.BaseCurrency, FxPairs: ctx.Cfg.App.FxPairs, Cfg: ctx.Cfg, RandomMktData: ctx.Cfg.App.RandomMktData, RefreshInterval: time.Duration(ctx.Settings.RefreshInterval) * time.Second})
+			return marketData.Start(mktdata.MktDataConfig{CachePath: ctx.Cfg.App.Cache, TargetCurrency: ctx.Settings.BaseCurrency, FxPairs: ctx.Cfg.App.FxPairs, Index: ctx.Cfg.App.Index, Cfg: ctx.Cfg, RandomMktData: ctx.Cfg.App.RandomMktData, RefreshInterval: time.Duration(ctx.Settings.RefreshInterval) * time.Second})
 		}
 		return ctx, marketData, start, func() error { return errors.Join(marketData.Stop(), databackend.Close(context.Background())) }, nil
 	}); err != nil {

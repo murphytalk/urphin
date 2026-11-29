@@ -68,7 +68,7 @@ func fixtureDashboard(t *testing.T, lists []databackend.Watchlist, holdings []fi
 
 func backendDashboard(t *testing.T, ctx context.Context, db databackend.DataBackend) (*Service, *portfolio.Service) {
 	t.Helper()
-	p, err := portfolio.New(ctx, db, nil)
+	p, err := portfolio.New(ctx, db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

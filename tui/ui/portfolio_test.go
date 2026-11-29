@@ -418,7 +418,10 @@ func TestPortfolioNonfiniteBackendCostsMustMarkProfitUnavailable(t *testing.T) {
 
 func TestPortfolioSummaryHeaderReceivesFXRates(t *testing.T) {
 	app := uiTestApp(&uiTestBackend{})
-	app.Cfg = &c.Config{App: c.AppCfg{FxPairs: []string{" eurusd ", "USDJPY", "EURGBP", "bad", "EURUSD"}}}
+	app.Cfg = &c.Config{App: c.AppCfg{
+		FxPairs: []string{" eurusd ", "USDJPY", "EURGBP", "bad", "EURUSD"},
+		Index:   []string{" ^GSPC ", "", "^DJI", "^GSPC"},
+	}}
 	m, err := NewModel(context.Background(), app)
 	if err != nil {
 		t.Fatal(err)
@@ -426,6 +429,9 @@ func TestPortfolioSummaryHeaderReceivesFXRates(t *testing.T) {
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
 	if got := m.snapshot.FXPairs; !slices.Equal(got, []string{"EURUSD", "USDJPY", "EURGBP"}) {
 		t.Fatalf("FX subscriptions = %v", got)
+	}
+	if got := m.snapshot.Indexes; !slices.Equal(got, []string{"^GSPC", "^DJI"}) {
+		t.Fatalf("index subscriptions = %v", got)
 	}
 	check := func(wants ...string) {
 		t.Helper()
@@ -436,28 +442,29 @@ func TestPortfolioSummaryHeaderReceivesFXRates(t *testing.T) {
 			}
 		}
 		for _, line := range strings.Split(view, "\n") {
-			if (strings.Contains(line, "EURUSD") || strings.Contains(line, "USDJPY") || strings.Contains(line, "EURGBP")) &&
+			if (strings.Contains(line, "EURUSD") || strings.Contains(line, "USDJPY") || strings.Contains(line, "EURGBP") || strings.Contains(line, "^GSPC") || strings.Contains(line, "^DJI")) &&
 				ansi.StringWidth(line) != 100 {
-				t.Errorf("FX row width = %d, want 100: %q", ansi.StringWidth(line), line)
+				t.Errorf("FX/index row width = %d, want 100: %q", ansi.StringWidth(line), line)
 			}
 		}
 	}
-	check("EURUSD N/A", "USDJPY N/A", "EURGBP N/A")
+	check("EURUSD", "USDJPY", "EURGBP", "^GSPC", "^DJI", "N/A")
 	uiTestUpdate(t, m, QuoteBatchMsg{
 		{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.0856}},
 		{Symbol: "USDJPY", Currency: c.Currency{FromCurrencyCode: "JPY", ToCurrencyCode: "USD", Rate: 0.00625}},
+		c.NewQuoteUpdate(c.AssetQuote{Symbol: "^GSPC", QuotePrice: c.QuotePrice{Price: 5000, PricePrevClose: 4900}}, 0, 0),
 	})
-	check("EURUSD 1.0856 (N/A)", "USDJPY 160.00 (N/A)", "EURGBP N/A")
+	check("EURUSD", "1.0856 (N/A)", "USDJPY", "160.00 (N/A)", "EURGBP", "^GSPC", "5,000.00 (02.04%)", "^DJI", "N/A")
 	uiTestUpdate(t, m, uiTestKey(tea.KeyF3))
-	check("EURUSD 1.0856 (N/A)", "USDJPY 160.00 (N/A)", "EURGBP N/A")
+	check("EURUSD", "1.0856 (N/A)", "USDJPY", "160.00 (N/A)", "EURGBP", "^GSPC", "5,000.00 (02.04%)", "^DJI", "N/A")
 	uiTestUpdate(t, m, QuoteBatchMsg{
 		c.NewQuoteUpdate(c.AssetQuote{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD"}, QuotePrice: c.QuotePrice{Price: 1.09}}, 0, 0),
 		{Symbol: "USDJPY", Currency: c.Currency{FromCurrencyCode: "USD", ToCurrencyCode: "JPY", Rate: math.NaN()}},
 	})
-	check("EURUSD 1.0900 (N/A)", "USDJPY N/A", "EURGBP N/A")
+	check("EURUSD", "1.0900 (N/A)", "USDJPY", "EURGBP", "^GSPC", "5,000.00 (02.04%)", "^DJI", "N/A")
 	uiTestUpdate(t, m, QuoteBatchMsg{
 		c.NewQuoteUpdate(c.AssetQuote{Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.1}, QuotePrice: c.QuotePrice{Price: 1.1, PricePrevClose: 1}}, 0, 0),
 		c.NewQuoteUpdate(c.AssetQuote{Symbol: "USDJPY", Currency: c.Currency{FromCurrencyCode: "USD", ToCurrencyCode: "JPY", Rate: 160}, QuotePrice: c.QuotePrice{Price: 160, PricePrevClose: 200}}, 0, 0),
 	})
-	check("EURUSD ↑ 1.1000 (10.00%)", "USDJPY ↓ 160.00 (-20.00%)", "EURGBP N/A")
+	check("EURUSD", "1.1000 (10.00%)", "USDJPY", "160.00 (-20.00%)", "EURGBP", "N/A")
 }

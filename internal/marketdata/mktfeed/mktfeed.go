@@ -12,6 +12,7 @@ type MktDataConfig struct {
 	CachePath       string
 	TargetCurrency  string
 	FxPairs         []string
+	Index           []string
 	Cfg             *c.Config
 	RandomMktData   bool
 	RefreshInterval time.Duration
@@ -35,9 +36,11 @@ type OptionFeed interface {
 	SetOptionQuotes(chan<- c.OptionQuote)
 }
 
-// CurrencyCapability is optional; feeds without it retain unrestricted routing.
-type CurrencyCapability interface {
+// Capability is optional; feeds without it retain unrestricted routing for non-FX symbols.
+type Capability interface {
 	SupportsCurrency(string) bool
+	SupportFx() bool
+	SupportIndex() bool
 }
 
 // TickerCurrency reads the app's Yahoo-style market suffix; unknown suffixes use Yahoo only.

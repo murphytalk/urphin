@@ -293,20 +293,28 @@ func (o *Service) providerSupports(source c.QuoteSource, symbol string) bool {
 	if source == c.QuoteSourceYahoo {
 		return true
 	}
-	if _, fxPair := o.fxPairSet[symbol]; fxPair {
-		return false
-	}
 	provider := o.feeds[source]
 	if provider == nil {
 		return false
 	}
-	capability, ok := provider.feed.(mktfeed.CurrencyCapability)
+	capability, ok := provider.feed.(mktfeed.Capability)
+	if _, fxPair := o.fxPairSet[symbol]; fxPair {
+		return ok && capability.SupportFx()
+	}
+	if _, index := o.indexSet[symbol]; index {
+		return ok && capability.SupportIndex()
+	}
 	return !ok || capability.SupportsCurrency(mktfeed.TickerCurrency(symbol))
 }
 
 func (o *Service) providerSymbols(source c.QuoteSource, symbols []string) []string {
 	filtered := make([]string, 0, len(symbols))
 	for _, symbol := range symbols {
+		if source == c.QuoteSourceYahoo {
+			if _, fxPair := o.fxPairSet[symbol]; fxPair {
+				continue
+			}
+		}
 		if o.providerSupports(source, symbol) {
 			filtered = append(filtered, symbol)
 		}

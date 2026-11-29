@@ -18,6 +18,7 @@ type Snapshot struct {
 	IndustryWeightsByTicker map[string]map[string]float64
 	Lists                   []backend.Watchlist
 	FXPairs                 []string
+	Indexes                 []string
 	Symbols                 []string
 	Positions               map[string]backend.Position
 	PositionErrors          map[string]error
