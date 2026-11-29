@@ -5,6 +5,25 @@
   const formatSignedPercent = value => `${value > 0 ? '+' : ''}${formatPercent(value)}`;
   let sectorMetric = 'daily';
   let mapTab = 'sector';
+  const fontScales = [1, 1.1, 1.21];
+  let fontScaleIndex = 0;
+
+  try {
+    const savedIndex = Number(localStorage.getItem('dashboard-font-scale'));
+    if (Number.isInteger(savedIndex) && fontScales[savedIndex]) fontScaleIndex = savedIndex;
+  } catch {}
+
+  function applyFontScale() {
+    const scale = fontScales[fontScaleIndex];
+    document.documentElement.style.fontSize = `${16 * scale}px`;
+    document.body.style.fontSize = `${15 * scale}px`;
+    const label = `Change dashboard font size (${Math.round(scale * 100)}%)`;
+    const button = document.querySelector('[data-font-size]');
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  }
+
+  applyFontScale();
 
   function drawHoldings(data) {
     const node = document.querySelector('#holdings-chart');
@@ -230,10 +249,31 @@
     });
   }
 
-  document.addEventListener('DOMContentLoaded', updateDashboard);
+  function restoreWatchlist() {
+    const select = document.querySelector('#scope');
+    if (!select) return false;
+    try {
+      const savedScope = localStorage.getItem('dashboard-watchlist-scope');
+      if (savedScope && savedScope !== select.value && [...select.options].some(option => option.value === savedScope)) {
+        select.value = savedScope;
+        select.form.requestSubmit();
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    if (!restoreWatchlist()) updateDashboard();
+  });
   document.addEventListener('htmx:afterSwap', updateDashboard);
   document.addEventListener('change', event => {
-    if (event.target.matches('#scope')) event.target.form.requestSubmit();
+    if (event.target.matches('#scope')) {
+      try {
+        localStorage.setItem('dashboard-watchlist-scope', event.target.value);
+      } catch {}
+      event.target.form.requestSubmit();
+    }
     if (event.target.matches('input[name="sector-metric"]')) {
       sectorMetric = event.target.value;
       updateSectorMetric();
@@ -241,6 +281,14 @@
     }
   });
   document.addEventListener('click', event => {
+    if (event.target.closest('[data-font-size]')) {
+      fontScaleIndex = (fontScaleIndex + 1) % fontScales.length;
+      try {
+        localStorage.setItem('dashboard-font-scale', String(fontScaleIndex));
+      } catch {}
+      applyFontScale();
+      return;
+    }
     if (!event.target.matches('[data-map-tab]')) return;
     mapTab = event.target.dataset.mapTab;
     updateMapTab();
