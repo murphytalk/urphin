@@ -655,7 +655,7 @@ func TestFilterPopupApplyAndEscape(t *testing.T) {
 		if strings.Contains(line, "Ticker:") {
 			tickerLine = i
 		}
-		if strings.Contains(line, "Clear all") {
+		if strings.Contains(line, "Filter active") {
 			controlsLine = i
 		}
 	}
@@ -693,8 +693,18 @@ func TestFilterPopupApplyAndEscape(t *testing.T) {
 		t.Fatalf("third Tab focus = %d, want Apply", m.filterFocus)
 	}
 	view := m.View().Content
-	if !strings.Contains(ansi.Strip(view), "Ctrl+J/Ctrl+Enter add/clear") || !strings.Contains(ansi.Strip(view), "Esc cancel") {
+	if !strings.Contains(ansi.Strip(view), filterHelpText) {
 		t.Fatal("popup shortcut help missing")
+	}
+	var popupWidth int
+	for _, line := range strings.Split(ansi.Strip(view), "\n") {
+		if strings.Contains(line, "╭") {
+			popupWidth = ansi.StringWidth(strings.TrimSpace(line))
+			break
+		}
+	}
+	if popupWidth < ansi.StringWidth(filterHelpText)+2 {
+		t.Fatalf("popup width %d does not fit help length %d plus margin", popupWidth, ansi.StringWidth(filterHelpText))
 	}
 	if !strings.Contains(ansi.Strip(view), " Apply ") {
 		t.Fatalf("focused Apply button has no visible state: %q", view)

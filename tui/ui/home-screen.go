@@ -1048,7 +1048,8 @@ func (m *Model) filterView(view tea.View) tea.View {
 		view.SetContent(ansi.Truncate("Resize: need 80 cols · Esc close", m.width, ""))
 		return view
 	}
-	width := min(m.width/2, max(m.width/3, max(m.filterPopupWidth(), ansi.StringWidth(filterHelpText))))
+	controlsWidth := ansi.StringWidth("[ ] Filter active  [Clear all]  [Apply]")
+	width := min(m.width/2, max(m.width/3, max(m.filterPopupWidth(), max(ansi.StringWidth(filterHelpText), controlsWidth)+6)))
 	help := lipgloss.NewStyle().Width(width - 6).Render(m.app.Styles.TextLight(filterHelpText))
 	helpHeight := lipgloss.Height(help)
 	if m.height < helpHeight+10 {
@@ -1091,8 +1092,8 @@ func (m *Model) filterView(view tea.View) tea.View {
 		apply = m.app.Styles.Accent.Bold(true).Reverse(true).Render(" Apply ")
 	}
 	content += "\n" + check + "  " + clear + "  " + apply
-	content += "\n" + help
-	box := m.app.Styles.Popup.Border(lipgloss.RoundedBorder()).Padding(1, 2).Width(width - 6).Render(content)
+	content += "\n\n" + help
+	box := m.app.Styles.Popup.Border(lipgloss.RoundedBorder()).Padding(1, 2).Width(width).Render(content)
 	base := lipgloss.NewLayer(lipgloss.Place(m.width, m.height, lipgloss.Left, lipgloss.Top, view.Content))
 	x, y := max(0, (m.width-lipgloss.Width(box))/2), max(0, (m.height-lipgloss.Height(box))/2)
 	overlay := lipgloss.NewLayer(box).X(x).Y(y).Z(1)
@@ -1107,7 +1108,7 @@ func (m *Model) filterView(view tea.View) tea.View {
 	return view
 }
 
-const filterHelpText = "Tab/⇧Tab focus · Space toggle · Enter apply · Ctrl+J/Ctrl+Enter add/clear · PgUp/PgDn scroll · Esc cancel"
+const filterHelpText = "Enter apply · ^J/Enter add/clear · PgUp/PgDn scroll · Esc cancel"
 
 func (m *Model) filterPopupWidth() int {
 	width := 0
