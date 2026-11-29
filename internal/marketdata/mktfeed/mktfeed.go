@@ -36,7 +36,7 @@ type OptionFeed interface {
 	SetOptionQuotes(chan<- c.OptionQuote)
 }
 
-// Capability is optional; feeds without it retain unrestricted routing for non-FX symbols.
+// Capability is optional; feeds without it retain unrestricted routing for ordinary symbols.
 type Capability interface {
 	SupportsCurrency(string) bool
 	SupportFx() bool
