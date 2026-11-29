@@ -43,6 +43,7 @@ type AppCfg struct {
 	MktDataFeed               QuoteSource `yaml:"mkt-data-feed"`
 	RandomMktData             bool        `yaml:"random-mkt-data"`
 	FxPairs                   []string    `yaml:"fx-pairs"`
+	Index                     []string    `yaml:"index"`
 	Theme                     string      `yaml:"theme"`
 	PriceColors               string      `yaml:"price-colors"`
 	MarketMoveValueCapPercent *float64    `yaml:"market-move-value-cap-percent"`

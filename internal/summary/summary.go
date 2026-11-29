@@ -11,20 +11,23 @@ import (
 
 // Model for summary section
 type Model struct {
-	width      int
-	styles     theme.Styles
-	scope      string
-	currencies []CurrencySummary
-	fxPairs    []string
-	fxRates    map[string]c.QuotePrice
+	width       int
+	styles      theme.Styles
+	scope       string
+	currencies  []CurrencySummary
+	fxPairs     []string
+	indexes     []string
+	fxRates     map[string]c.QuotePrice
+	indexQuotes map[string]c.QuotePrice
 }
 
 // NewModel returns a model with default values
-func NewModel(styles theme.Styles, fxPairs []string) *Model {
+func NewModel(styles theme.Styles, fxPairs, indexes []string) *Model {
 	return &Model{
 		width:   80,
 		styles:  styles,
 		fxPairs: fxPairs,
+		indexes: indexes,
 	}
 }
 
@@ -57,7 +60,7 @@ func (m *Model) View() string {
 		return ""
 	}
 	leftWidth, rightWidth := m.panelWidths()
-	left, right := m.watchSummaryLines(leftWidth), m.fxGridLines(rightWidth)
+	left, right := m.watchSummaryLines(leftWidth), m.marketGridLines(rightWidth)
 	lines := make([]string, max(len(left), len(right)))
 	for i := range lines {
 		var leftLine, rightLine string
@@ -75,7 +78,7 @@ func (m *Model) View() string {
 }
 
 func (m *Model) panelWidths() (left, right int) {
-	right = m.fxGridNaturalWidth(m.width - min(60, m.width/2))
+	right = m.marketGridNaturalWidth(m.width - min(60, m.width/2))
 	return m.width - right, right
 }
 
@@ -86,5 +89,5 @@ func (m *Model) Height() int {
 	}
 	left := 1 + 3*len(m.currencies)
 	_, rightWidth := m.panelWidths()
-	return max(left, len(m.fxGridLines(rightWidth))) + 1
+	return max(left, len(m.marketGridLines(rightWidth))) + 1
 }

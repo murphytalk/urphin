@@ -27,9 +27,10 @@ type CurrencySummary struct {
 
 // SetCurrencySummariesMsg carries portfolio/scope-owner totals to the summary renderer.
 type SetCurrencySummariesMsg struct {
-	Scope     string
-	Summaries []CurrencySummary
-	FXRates   map[string]c.QuotePrice
+	Scope       string
+	Summaries   []CurrencySummary
+	FXRates     map[string]c.QuotePrice
+	IndexQuotes map[string]c.QuotePrice
 }
 
 func (m *Model) setCurrencies(msg SetCurrencySummariesMsg) {
@@ -37,6 +38,7 @@ func (m *Model) setCurrencies(msg SetCurrencySummariesMsg) {
 	m.scope = msg.Scope
 	m.currencies = slices.Clone(msg.Summaries)
 	m.fxRates = maps.Clone(msg.FXRates)
+	m.indexQuotes = maps.Clone(msg.IndexQuotes)
 	slices.SortStableFunc(m.currencies, func(a, b CurrencySummary) int {
 		return cmp.Compare(a.Currency, b.Currency)
 	})

@@ -402,12 +402,13 @@ func (o *Service) snapshot() *ownerSnapshot {
 }
 
 func (o *Service) symbolUnion() map[string]struct{} {
-	symbols := make(map[string]struct{})
+	symbols := make(map[string]struct{}, len(o.indexSet))
+	for symbol := range o.indexSet {
+		symbols[symbol] = struct{}{}
+	}
 	for sub := range o.subscribers {
 		for symbol := range sub.symbols {
-			if _, isFX := o.fxPairSet[symbol]; !isFX {
-				symbols[symbol] = struct{}{}
-			}
+			symbols[symbol] = struct{}{}
 		}
 	}
 	return symbols

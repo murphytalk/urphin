@@ -47,13 +47,13 @@ func (b *testBackend) CalculatePositionAndVWAP(_ context.Context, _ *string, sym
 
 func TestLoadDeduplicatesAndKeepsWatchOnlyAndShort(t *testing.T) {
 	db := &testBackend{}
-	s, err := New(t.Context(), db, nil)
+	s, err := New(t.Context(), db, nil, []string{" ^GSPC ", "", "^DJI", "^GSPC"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	got, _ := s.Observe()
-	if !slices.Equal(db.calls, []string{"A", "B", "CLOSED", "SHORT"}) || !slices.Equal(got.Symbols, []string{"A", "B", "SHORT"}) {
+	if !slices.Equal(db.calls, []string{"A", "B", "CLOSED", "SHORT"}) || !slices.Equal(got.Symbols, []string{"A", "B", "SHORT"}) || !slices.Equal(got.Indexes, []string{"^GSPC", "^DJI"}) {
 		t.Fatalf("position reads %v, demand %v", db.calls, got.Symbols)
 	}
 	if !slices.Equal(got.Lists[0].Tickers, []string{"B", "A"}) || got.Lists[0].Themes[0] != "theme" || got.Positions["SHORT"].Shares != -2 || got.Positions["SHORT"].AvgCost != 10 {
@@ -63,7 +63,7 @@ func TestLoadDeduplicatesAndKeepsWatchOnlyAndShort(t *testing.T) {
 
 func TestRefreshCancelsQueuedAndRunningReads(t *testing.T) {
 	db := &testBackend{}
-	s, err := New(t.Context(), db, nil)
+	s, err := New(t.Context(), db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func (failingFeed) Subscribe([]string) (*mktdata.Subscription, error) {
 
 func TestRefreshPreservesLastSnapshotOnFailure(t *testing.T) {
 	db := &testBackend{}
-	s, err := New(t.Context(), db, nil)
+	s, err := New(t.Context(), db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestMergeQuoteRetainsPriceAndCurrency(t *testing.T) {
 
 func TestCloseCancelsRefreshBeforeReturning(t *testing.T) {
 	db := &testBackend{}
-	service, err := New(t.Context(), db, nil)
+	service, err := New(t.Context(), db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestAllocationRefreshOwnsMapsAndPreservesDemand(t *testing.T) {
 		{Name: "second", Tickers: []string{"A"}, SectorWeightsByTicker: sectors, IndustryWeightsByTicker: industry},
 		{Name: "OTHER(EUR)", Tickers: []string{"SHORT"}, SectorWeightsByTicker: sectors, IndustryWeightsByTicker: industry},
 	}}
-	s, err := New(t.Context(), db, nil)
+	s, err := New(t.Context(), db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

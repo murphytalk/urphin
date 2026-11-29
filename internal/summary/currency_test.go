@@ -35,7 +35,7 @@ func TestFXHeaderUsesTickerStyleAndDayChangeTheme(t *testing.T) {
 		{"missing rate", 0, 1, "N/A"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			m := s.NewModel(styles, []string{"EURUSD"})
+			m := s.NewModel(styles, []string{"EURUSD"}, nil)
 			m.Update(tea.WindowSizeMsg{Width: 140})
 			m.Update(s.SetCurrencySummariesMsg{FXRates: map[string]c.QuotePrice{
 				"EURUSD": {Price: test.price, PricePrevClose: test.close},
@@ -51,6 +51,39 @@ func TestFXHeaderUsesTickerStyleAndDayChangeTheme(t *testing.T) {
 				t.Fatalf("FX header does not use ticker style and Day Change color: %q", m.View())
 			}
 		})
+	}
+}
+
+func TestIndexSummaryStartsBelowFXRows(t *testing.T) {
+	styles := currencyStyles(false)
+	styles.Accent = lipgloss.NewStyle().Foreground(lipgloss.Color("201"))
+	m := s.NewModel(styles, []string{"EURUSD"}, []string{"^GSPC", "^DJI"})
+	m.Update(tea.WindowSizeMsg{Width: 140})
+	m.Update(s.SetCurrencySummariesMsg{
+		FXRates:     map[string]c.QuotePrice{"EURUSD": {Price: 1.1}},
+		IndexQuotes: map[string]c.QuotePrice{"^GSPC": {Price: 5000, PricePrevClose: 4900}},
+	})
+	lines := strings.Split(ansi.Strip(m.View()), "\n")
+	fxLine, indexLine := -1, -1
+	for i, line := range lines {
+		if strings.Contains(line, "EURUSD") {
+			fxLine = i
+		}
+		if strings.Contains(line, "^GSPC") {
+			indexLine = i
+		}
+	}
+	if fxLine < 0 || indexLine <= fxLine {
+		t.Fatalf("index row must start below FX row: %q", m.View())
+	}
+	if !strings.Contains(lines[indexLine], "^GSPC") || !strings.Contains(lines[indexLine], "5,000.00") || !strings.Contains(lines[indexLine], "^DJI N/A") {
+		t.Fatalf("index quotes missing or unavailable index not marked N/A: %q", lines[indexLine])
+	}
+	if !strings.Contains(lines[indexLine-1], "──") {
+		t.Fatalf("FX/index border missing: %q", lines[indexLine-1])
+	}
+	if !strings.Contains(m.View(), "\x1b[") {
+		t.Fatal("index ticker did not use accent color")
 	}
 }
 
@@ -75,7 +108,7 @@ func currencyFixture() s.CurrencySummary {
 }
 
 func currencyModel(width int, colored bool, summaries ...s.CurrencySummary) *s.Model {
-	m := s.NewModel(currencyStyles(colored), nil)
+	m := s.NewModel(currencyStyles(colored), nil, nil)
 	m.Update(tea.WindowSizeMsg{Width: width})
 	m.Update(s.SetCurrencySummariesMsg{Scope: "All portfolio", Summaries: summaries})
 	return m
@@ -84,7 +117,7 @@ func currencyModel(width int, colored bool, summaries ...s.CurrencySummary) *s.M
 func TestSummaryHighlightsWatchlistNameAndCurrency(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	styles := currencyStyles(true)
-	m := s.NewModel(styles, nil)
+	m := s.NewModel(styles, nil, nil)
 	m.Update(tea.WindowSizeMsg{Width: 120})
 	m.Update(s.SetCurrencySummariesMsg{Scope: "Watchlist: Core", Summaries: []s.CurrencySummary{currencyFixture()}})
 	view := m.View()
@@ -98,7 +131,7 @@ var _ = Describe("FX summary header", func() {
 		const width = 80
 		left := "Summary: Watchlist: Core"
 		right := "EURUSD N/A • USDJPY N/A"
-		m := s.NewModel(currencyStyles(false), []string{"EURUSD", "USDJPY"})
+		m := s.NewModel(currencyStyles(false), []string{"EURUSD", "USDJPY"}, nil)
 		m.Update(tea.WindowSizeMsg{Width: width})
 		m.Update(s.SetCurrencySummariesMsg{Scope: "Watchlist: Core"})
 		line := ansi.Strip(strings.Split(m.View(), "\n")[0])
@@ -109,7 +142,7 @@ var _ = Describe("FX summary header", func() {
 
 var _ = Describe("FX summary rates", func() {
 	It("renders copied FX rates and fits narrow headings", func() {
-		m := s.NewModel(currencyStyles(false), []string{"EURUSD", "USDJPY"})
+		m := s.NewModel(currencyStyles(false), []string{"EURUSD", "USDJPY"}, nil)
 		rates := map[string]c.QuotePrice{"EURUSD": {Price: 1.0856}, "USDJPY": {Price: 160}}
 		m.Update(s.SetCurrencySummariesMsg{Scope: "Main", FXRates: rates})
 		rates["EURUSD"] = c.QuotePrice{Price: 999}
@@ -346,7 +379,7 @@ func TestCurrencySummaryColorFollowsAmountNotPercentage(t *testing.T) {
 			input.DayChange = c.PositionChange{Amount: test.amount, Percent: test.percent}
 			input.VWAPChange, input.AvgCostChange = input.DayChange, input.DayChange
 			styles := currencyStyles(true)
-			m := s.NewModel(styles, nil)
+			m := s.NewModel(styles, nil, nil)
 			m.Update(tea.WindowSizeMsg{Width: 140})
 			m.Update(s.SetCurrencySummariesMsg{Scope: "All portfolio", Summaries: []s.CurrencySummary{input}})
 			view := m.View()
@@ -404,7 +437,7 @@ func TestCurrencySummaryANSIAndUTF8SafeAtEveryWidth(t *testing.T) {
 	styles.TextLabel = resolved.TextLabel
 	for width := -1; width <= 140; width++ {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
-			m := s.NewModel(styles, nil)
+			m := s.NewModel(styles, nil, nil)
 			m.Update(tea.WindowSizeMsg{Width: width})
 			m.Update(s.SetCurrencySummariesMsg{Scope: "日本💶e\u0301\nportfolio", Summaries: []s.CurrencySummary{input}})
 			view := m.View()

@@ -102,6 +102,8 @@ type MonitorPriceYahoo struct {
 }
 
 func (m *MonitorPriceYahoo) SupportsCurrency(string) bool { return true }
+func (*MonitorPriceYahoo) SupportFx() bool                { return true }
+func (*MonitorPriceYahoo) SupportIndex() bool             { return true }
 
 // Config contains the required configuration for the Yahoo monitor.
 type Config struct {

@@ -164,7 +164,7 @@ func uiTestUpdate(t *testing.T, m *Model, msg tea.Msg) tea.Cmd {
 			if q.Symbol == "" {
 				q.Symbol = q.Meta.SymbolInSourceAPI
 			}
-			if slices.Contains(next.Symbols, q.Symbol) || slices.Contains(next.FXPairs, q.Symbol) {
+			if slices.Contains(next.Symbols, q.Symbol) || slices.Contains(next.FXPairs, q.Symbol) || slices.Contains(next.Indexes, q.Symbol) {
 				portfolio.MergeQuote(next.Quotes, q)
 			}
 		}
