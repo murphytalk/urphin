@@ -52,19 +52,25 @@ type AppCfg struct {
 }
 
 type Settings struct {
-	RefreshInterval                   int    `yaml:"interval"`
-	Separate                          bool   `yaml:"show-separator"`
-	ExtraInfoExchange                 bool   `yaml:"show-tags"`
-	ExtraInfoFundamentals             bool   `yaml:"show-fundamentals"`
-	ShowSummary                       bool   `yaml:"show-summary"`
-	ShowPositions                     bool   `yaml:"show-positions"`
-	TableAlignment                    string `yaml:"table-alignment"`
-	Sort                              string `yaml:"sort"`
-	SelectedWatchlist                 string `yaml:"selected-watchlist"`
-	FollowWatchlist                   bool   `yaml:"follow-watchlist"`
-	BaseCurrency                      string `yaml:"base-currency"`
-	CurrencyConvertSummaryOnly        bool   `yaml:"currency-summary-only"`
-	CurrencyDisableUnitCostConversion bool   `yaml:"currency-disable-unit-cost-conversion"`
+	RefreshInterval                   int                        `yaml:"interval"`
+	Separate                          bool                       `yaml:"show-separator"`
+	ExtraInfoExchange                 bool                       `yaml:"show-tags"`
+	ExtraInfoFundamentals             bool                       `yaml:"show-fundamentals"`
+	ShowSummary                       bool                       `yaml:"show-summary"`
+	ShowPositions                     bool                       `yaml:"show-positions"`
+	TableAlignment                    string                     `yaml:"table-alignment"`
+	Sort                              string                     `yaml:"sort"`
+	SelectedWatchlist                 string                     `yaml:"selected-watchlist"`
+	FollowWatchlist                   bool                       `yaml:"follow-watchlist"`
+	BaseCurrency                      string                     `yaml:"base-currency"`
+	CurrencyConvertSummaryOnly        bool                       `yaml:"currency-summary-only"`
+	CurrencyDisableUnitCostConversion bool                       `yaml:"currency-disable-unit-cost-conversion"`
+	WatchlistFilters                  map[string]WatchlistFilter `yaml:"watchlist-filters,omitempty"`
+}
+
+type WatchlistFilter struct {
+	Enabled bool     `yaml:"enabled"`
+	Tickers []string `yaml:"tickers"`
 }
 
 type KeySecretCfg struct {

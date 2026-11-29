@@ -20,6 +20,7 @@ import (
 	"github.com/murphytalk/urphin/internal/watchlist/row"
 	"github.com/murphytalk/urphin/shared/portfolio"
 	"github.com/murphytalk/urphin/tui/setup"
+	"github.com/murphytalk/urphin/tui/ui/textinput"
 )
 
 type uiTestBackend struct {
@@ -599,6 +600,152 @@ func TestModelInitializationNarrowViewAndSanitizedWatchlistHeading(t *testing.T)
 		if width >= 80 && !strings.Contains(view.Content, "WL: 日本💶 A B C · Sort: user") {
 			t.Fatal("watchlist name controls leaked into heading layout")
 		}
+	}
+}
+
+func TestDisplayedAssetsProjectFilterWithoutChangingMembership(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "Main", Tickers: []string{"AAPL", "MSFT"}}}, nil)
+	m.app.Settings.WatchlistFilters = map[string]c.WatchlistFilter{"Main": {Enabled: true, Tickers: []string{"MSFT"}}}
+	if got := m.visibleSymbols(); !reflect.DeepEqual(got, []string{"AAPL", "MSFT"}) {
+		t.Fatalf("visibleSymbols = %v, want full membership", got)
+	}
+	assets := m.displayedAssets()
+	if len(assets) != 1 || assets[0].Symbol != "MSFT" {
+		t.Fatalf("displayed assets = %#v, want only MSFT", assets)
+	}
+	m.updateSummary()
+	if !strings.Contains(ansi.Strip(m.summary.View()), "Watchlist: Main [Filtered]") {
+		t.Fatal("summary does not identify active filter")
+	}
+	m.app.Settings.WatchlistFilters["Main"] = c.WatchlistFilter{Enabled: true, Tickers: []string{"MISSING"}}
+	m.setWatchlist()
+	if !strings.Contains(m.viewport.GetContent(), "No matching tickers") {
+		t.Fatal("empty filter result message missing")
+	}
+	if !strings.Contains(m.listName(), "Main") {
+		t.Fatal("watchlist name missing")
+	}
+}
+
+func TestFilterPopupApplyAndEscape(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "Main", Tickers: []string{"AAPL", "MSFT"}}}, nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	m.commandInput.SetValue("partial command")
+	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyF4}))
+	if !m.filterOpen {
+		t.Fatal("F4 did not open filter")
+	}
+	if got := m.filterInput.ValidationStatus(); got != 0 {
+		t.Fatalf("empty input validation = %v, want none", got)
+	}
+	m.filterInput.SetValue("AA")
+	m.refreshFilterSuggestions()
+	if got := m.filterInput.CurrentSuggestion(); got != "AAPL" {
+		t.Fatalf("ghost recommendation = %q, want AAPL", got)
+	}
+	if !strings.Contains(ansi.Strip(m.filterInput.View()), "AAPL") {
+		t.Fatalf("input does not render ghost recommendation: %q", m.filterInput.View())
+	}
+	m.filterInput.SetValue("")
+	m.refreshFilterSuggestions()
+	m.filterTickers = []string{"AAPL"}
+	popupLines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	tickerLine, selectedLine, controlsLine := -1, -1, -1
+	for i, line := range popupLines {
+		if strings.Contains(line, "Ticker:") {
+			tickerLine = i
+		}
+		if strings.Contains(line, "Clear all") {
+			controlsLine = i
+		}
+	}
+	for i := tickerLine + 1; i < len(popupLines); i++ {
+		if strings.Contains(popupLines[i], "AAPL") {
+			selectedLine = i
+			break
+		}
+	}
+	if selectedLine != tickerLine+2 || controlsLine < selectedLine+2 {
+		t.Fatalf("ticker rows need blank lines above and below: %q", popupLines)
+	}
+	tickerStyles := theme.BuildMarketStyles(m.app.Styles, m.marketResolver, m.terminalDark, true)
+	if !strings.Contains(m.View().Content, tickerStyles.TextBold("AAPL")) {
+		t.Fatal("popup ticker does not use watchlist ticker styling")
+	}
+	if !strings.Contains(m.View().Content, m.app.Styles.Accent.Bold(true).Render("Ticker:")) {
+		t.Fatal("focused field caption does not use accent theme style")
+	}
+	m.filterTickers = nil
+	m.filterInput.SetValue("ZZZ")
+	if got := m.filterInput.ValidationStatus(); got != textinput.StatusInvalid {
+		t.Fatalf("unknown ticker validation = %v", got)
+	}
+	m.Update(uiTestKey(tea.KeyTab))
+	if m.filterFocus != 1 {
+		t.Fatalf("Tab focus = %d, want checkbox", m.filterFocus)
+	}
+	m.Update(uiTestKey(tea.KeyTab))
+	if m.filterFocus != 2 || !strings.Contains(ansi.Strip(m.View().Content), "Clear all") {
+		t.Fatal("second Tab did not focus Clear all")
+	}
+	m.Update(uiTestKey(tea.KeyTab))
+	if m.filterFocus != 3 {
+		t.Fatalf("third Tab focus = %d, want Apply", m.filterFocus)
+	}
+	view := m.View().Content
+	if !strings.Contains(ansi.Strip(view), "Ctrl+Enter add/clear") || !strings.Contains(ansi.Strip(view), "Esc cancel") {
+		t.Fatal("popup shortcut help missing")
+	}
+	if !strings.Contains(ansi.Strip(view), " Apply ") {
+		t.Fatalf("focused Apply button has no visible state: %q", view)
+	}
+	line := ""
+	for _, candidate := range strings.Split(ansi.Strip(view), "\n") {
+		if strings.Contains(candidate, "Ticker:") {
+			line = candidate
+			break
+		}
+	}
+	if line == "" || strings.Index(line, "Ticker:") < 20 {
+		t.Fatalf("popup is not centered: %q", view)
+	}
+	m.filterTickers = []string{"AAPL"}
+	m.filterEnabled = true
+	m.filterFocus = 2
+	m.Update(uiTestKey(tea.KeyEnter, tea.ModCtrl))
+	if !m.filterOpen || m.filterEnabled || len(m.filterTickers) != 0 {
+		t.Fatal("Clear all did not clear the active draft")
+	}
+	m.filterFocus = 0
+	m.filterInput.SetValue("OUT")
+	m.Update(uiTestKey(tea.KeyEnter, tea.ModCtrl))
+	if m.filterError == "" || len(m.filterTickers) != 0 {
+		t.Fatal("invalid ticker changed filter selection")
+	}
+	m.Update(uiTestKey(tea.KeyEscape))
+	if m.filterOpen || m.commandInput.Value() != "partial command" {
+		t.Fatal("Escape did not restore command input")
+	}
+	m.openFilter()
+	m.filterTickers = []string{"MSFT"}
+	m.filterEnabled = true
+	m.filterFocus = 0
+	m.Update(uiTestKey(tea.KeyEnter))
+	if m.filterOpen || !m.activeFilter().Enabled || !reflect.DeepEqual(m.activeFilter().Tickers, []string{"MSFT"}) {
+		t.Fatal("Apply did not save filter draft")
+	}
+	if !strings.Contains(ansi.Strip(m.summary.View()), "Watchlist: Main [Filtered]") {
+		t.Fatal("summary did not show newly enabled filter")
+	}
+	m.openFilter()
+	m.filterEnabled = false
+	m.filterFocus = 3
+	m.Update(uiTestKey(tea.KeyEnter))
+	if m.activeFilter().Enabled || !reflect.DeepEqual(m.activeFilter().Tickers, []string{"MSFT"}) {
+		t.Fatal("turning filter off did not retain selection")
+	}
+	if strings.Contains(ansi.Strip(m.summary.View()), "[Filtered]") {
+		t.Fatal("summary still marked disabled filter")
 	}
 }
 

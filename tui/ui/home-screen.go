@@ -60,6 +60,13 @@ type Model struct {
 	watchlist              *watchlist.Model
 	summary                *summary.Model
 	commandInput           textinput.Model
+	filterInput            textinput.Model
+	filterOpen             bool
+	filterEnabled          bool
+	filterTickers          []string
+	filterFocus            int
+	filterError            string
+	filterOffset           int
 	commandErr             error
 	commandHint            string
 	commandHistory         textinput.TextHistory
@@ -193,6 +200,7 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	m.viewport.KeyMap.HalfPageDown.SetEnabled(false)
 	m.viewport.FillHeight = true
 	m.commandInput = textinput.New()
+	m.filterInput = textinput.New()
 	styles := textinput.DefaultStyles(app.Styles)
 	styles.Valid = app.Styles.Gain
 	m.commandInput.SetStyles(styles)
@@ -274,6 +282,9 @@ func (m *Model) applySnapshot(next portfolio.Snapshot) tea.Cmd {
 	m.snapshot, m.app.Watchlists = next, next.Lists
 	var cmd tea.Cmd
 	if membershipChanged {
+		if m.filterOpen {
+			m.closeFilter()
+		}
 		m.selected = max(0, slices.IndexFunc(next.Lists, func(list databackend.Watchlist) bool {
 			return list.Name == m.app.Settings.SelectedWatchlist
 		}))
@@ -292,7 +303,7 @@ func (m *Model) applySnapshot(next portfolio.Snapshot) tea.Cmd {
 			if previous.Positions[symbol] != next.Positions[symbol] ||
 				(previous.PositionErrors[symbol] == nil) != (next.PositionErrors[symbol] == nil) ||
 				previous.Quotes[symbol] != next.Quotes[symbol] {
-				m.watchlist, cmd = m.watchlist.Update(watchlist.UpdateAssetsMsg(m.assets(m.visibleSymbols())))
+				m.watchlist, cmd = m.watchlist.Update(watchlist.UpdateAssetsMsg(m.displayedAssets()))
 				m.refreshContent()
 				break
 			}
@@ -329,6 +340,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.WindowSizeMsg:
 		m.width, m.height, m.ready = max(0, msg.Width), max(0, msg.Height), true
+		if m.filterOpen {
+			m.filterInput.SetWidth(max(8, min(m.width/2, 60)-16))
+		}
 		m.watchlist, _ = m.watchlist.Update(msg)
 		m.summary, _ = m.summary.Update(msg)
 		m.resize()
@@ -450,6 +464,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshContent()
 		return m, cmd
 	case tea.KeyPressMsg:
+		if m.filterOpen {
+			return m.updateFilter(msg)
+		}
 		if msg.Keystroke() == "home" && (m.result.Active() || m.commandInvocation != nil) {
 			if m.commandInvocation != nil {
 				m.commandInvocation.cancel()
@@ -498,6 +515,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.watchlist, cmd = m.watchlist.Update(watchlist.ChangeSortMsg(m.app.Settings.Sort))
 			m.refreshContent()
 			return m, cmd
+		case "f4":
+			if m.ready && m.width >= 80 && !m.result.Active() && len(m.app.Watchlists) > 0 {
+				m.openFilter()
+			}
+			return m, nil
 		case "enter":
 			if m.commandRunning {
 				return m, nil
@@ -645,6 +667,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
+	if _, isKey := msg.(tea.KeyPressMsg); !isKey && m.filterOpen && m.filterFocus == 0 {
+		var cmd tea.Cmd
+		m.filterInput, cmd = m.filterInput.Update(msg)
+		m.refreshFilterSuggestions()
+		return m, tea.Batch(cmd, resultAlertCmd)
+	}
 	if _, isKey := msg.(tea.KeyPressMsg); !isKey && m.commandVisible() {
 		m.resetCommandHistoryNavigation()
 		oldDiagnostic := m.commandDiagnosticRows()
@@ -746,6 +774,168 @@ func (m *Model) visibleSymbols() []string {
 	return m.app.Watchlists[m.selected].Tickers
 }
 
+func (m *Model) openFilter() {
+	filter := m.activeFilter()
+	m.filterEnabled = filter.Enabled
+	m.filterTickers = slices.Clone(filter.Tickers)
+	m.filterInput = textinput.New()
+	styles := textinput.DefaultStyles(m.app.Styles)
+	m.filterInput.SetStyles(styles)
+	m.filterInput.SetWidth(max(8, m.width/2-16))
+	m.filterInput.ShowSuggestions = true
+	m.filterInput.AutoCase = true
+	m.filterInput.SetValidator(m.validateFilterTicker)
+	m.filterFocus, m.filterError, m.filterOpen = 0, "", true
+	m.filterInput.Focus()
+}
+
+func (m *Model) closeFilter() {
+	m.filterOpen = false
+	m.filterInput.Blur()
+	if m.commandVisible() {
+		m.commandInput.Focus()
+	}
+}
+
+func (m *Model) updateFilter(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.Keystroke() {
+	case "f10", "ctrl+c", "ctrl+d":
+		return m, tea.Quit
+	case "esc":
+		m.closeFilter()
+		return m, nil
+	case "tab", "shift+tab":
+		if msg.Keystroke() == "tab" && m.filterFocus == 0 && m.filterInput.CurrentSuggestion() != "" && !strings.EqualFold(m.filterInput.CurrentSuggestion(), m.filterInput.Value()) {
+			m.filterInput, _ = m.filterInput.Update(msg)
+			m.refreshFilterSuggestions()
+			return m, nil
+		}
+		step := 1
+		if msg.Keystroke() == "shift+tab" {
+			step = -1
+		}
+		m.filterFocus = (m.filterFocus + step + 4) % 4
+		if m.filterFocus == 0 {
+			return m, m.filterInput.Focus()
+		}
+		m.filterInput.Blur()
+		return m, nil
+	case "space":
+		if m.filterFocus == 1 {
+			m.filterEnabled = !m.filterEnabled
+			return m, nil
+		}
+	case "enter":
+		return m, m.applyFilter()
+	case "ctrl+enter":
+		if m.filterFocus == 2 {
+			m.filterTickers = nil
+			m.filterEnabled = false
+			m.filterError = ""
+			return m, nil
+		}
+		if m.filterFocus == 0 {
+			m.addFilterTicker()
+			return m, nil
+		}
+	case "pgup", "pgdown":
+		if msg.Keystroke() == "pgup" {
+			m.filterOffset = max(0, m.filterOffset-5)
+		} else {
+			m.filterOffset += 5
+		}
+		return m, nil
+	}
+	if m.filterFocus == 0 {
+		m.filterInput, _ = m.filterInput.Update(msg)
+		m.refreshFilterSuggestions()
+	}
+	return m, nil
+}
+
+func (m *Model) validateFilterTicker(raw string) textinput.Validation {
+	input := strings.TrimSpace(raw)
+	if input == "" {
+		return textinput.Validation{Status: textinput.StatusNone}
+	}
+	for _, ticker := range m.visibleSymbols() {
+		if strings.EqualFold(input, ticker) || strings.HasPrefix(strings.ToUpper(ticker), strings.ToUpper(input)) {
+			return textinput.Validation{Status: textinput.StatusValid, Valid: input}
+		}
+	}
+	return textinput.Validation{Status: textinput.StatusInvalid}
+}
+
+func (m *Model) addFilterTicker() {
+	input := strings.TrimSpace(m.filterInput.Value())
+	var exact, match string
+	matches := 0
+	for _, ticker := range m.visibleSymbols() {
+		if strings.EqualFold(input, ticker) {
+			matches++
+			match = ticker
+			if input == ticker {
+				exact = ticker
+			}
+		}
+	}
+	if exact != "" {
+		match = exact
+	} else if matches > 1 {
+		m.filterError = "Ambiguous ticker; enter exact spelling"
+		return
+	}
+	if match == "" {
+		m.filterError = "Ticker not in watchlist"
+		return
+	}
+	for i, ticker := range m.filterTickers {
+		if strings.EqualFold(ticker, match) {
+			m.filterTickers = slices.Delete(m.filterTickers, i, i+1)
+			m.filterInput.Reset()
+			m.filterError = ""
+			return
+		}
+	}
+	m.filterTickers = append(m.filterTickers, match)
+	m.filterInput.Reset()
+	m.filterError = ""
+}
+
+func (m *Model) refreshFilterSuggestions() {
+	query := strings.ToUpper(strings.TrimSpace(m.filterInput.Value()))
+	var suggestions []string
+	for _, ticker := range m.visibleSymbols() {
+		if query != "" && strings.HasPrefix(strings.ToUpper(ticker), query) {
+			suggestions = append(suggestions, ticker)
+		}
+	}
+	m.filterInput.SetSuggestions(suggestions)
+}
+
+func (m *Model) applyFilter() tea.Cmd {
+	name := m.app.Watchlists[m.selected].Name
+	filters := maps.Clone(m.app.Settings.WatchlistFilters)
+	if filters == nil {
+		filters = make(map[string]c.WatchlistFilter)
+	}
+	valid := make(map[string]bool, len(m.visibleSymbols()))
+	for _, ticker := range m.visibleSymbols() {
+		valid[ticker] = true
+	}
+	tickers := make([]string, 0, len(m.filterTickers))
+	for _, ticker := range m.filterTickers {
+		if valid[ticker] {
+			tickers = append(tickers, ticker)
+		}
+	}
+	filters[name] = c.WatchlistFilter{Enabled: m.filterEnabled, Tickers: tickers}
+	m.app.Settings.WatchlistFilters = filters
+	m.closeFilter()
+	m.updateSummary()
+	return m.setWatchlist()
+}
+
 func (m *Model) changeWatchlist(step int) tea.Cmd {
 	if len(m.app.Watchlists) == 0 || (step != 0 && len(m.app.Watchlists) < 2) {
 		return nil
@@ -769,15 +959,43 @@ func (m *Model) changeWatchlist(step int) tea.Cmd {
 // setWatchlist sends portfolio-owner assets to the visible watchlist renderer only.
 func (m *Model) setWatchlist() tea.Cmd {
 	var cmd tea.Cmd
-	m.watchlist, cmd = m.watchlist.Update(watchlist.SetAssetsMsg(m.assets(m.visibleSymbols())))
+	m.watchlist, cmd = m.watchlist.Update(watchlist.SetAssetsMsg(m.displayedAssets()))
 	m.refreshContent()
 	return cmd
+}
+
+func (m *Model) displayedAssets() []c.Asset {
+	assets := m.assets(m.visibleSymbols())
+	filter := m.activeFilter()
+	if !filter.Enabled {
+		return assets
+	}
+	selected := make(map[string]bool, len(filter.Tickers))
+	for _, ticker := range filter.Tickers {
+		selected[strings.ToUpper(ticker)] = true
+	}
+	filtered := assets[:0]
+	for _, asset := range assets {
+		if selected[strings.ToUpper(asset.Symbol)] {
+			filtered = append(filtered, asset)
+		}
+	}
+	return filtered
+}
+
+func (m *Model) activeFilter() c.WatchlistFilter {
+	if len(m.app.Watchlists) == 0 || m.app.Settings.WatchlistFilters == nil {
+		return c.WatchlistFilter{}
+	}
+	return m.app.Settings.WatchlistFilters[m.app.Watchlists[m.selected].Name]
 }
 
 func (m *Model) refreshContent() {
 	content := m.watchlist.View()
 	if len(m.visibleSymbols()) == 0 {
 		content = "No tickers"
+	} else if len(m.displayedAssets()) == 0 && m.activeFilter().Enabled {
+		content = "No matching tickers"
 	}
 	m.viewport.SetContent(strings.TrimSuffix(content, "\n"))
 }
@@ -821,7 +1039,101 @@ func (m *Model) listName() string {
 	if len(m.app.Watchlists) == 0 {
 		return "None"
 	}
-	return strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(m.app.Watchlists[m.selected].Name)
+	name := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(m.app.Watchlists[m.selected].Name)
+	return name
+}
+
+func (m *Model) filterView(view tea.View) tea.View {
+	if m.width < 80 {
+		view.SetContent(ansi.Truncate("Resize: need 80 cols · Esc close", m.width, ""))
+		return view
+	}
+	width := min(m.width/2, max(m.width/3, max(m.filterPopupWidth(), ansi.StringWidth(filterHelpText))))
+	help := lipgloss.NewStyle().Width(width - 6).Render(m.app.Styles.TextLight(filterHelpText))
+	helpHeight := lipgloss.Height(help)
+	if m.height < helpHeight+10 {
+		view.SetContent(ansi.Truncate(fmt.Sprintf("Resize: need %d rows · Esc close", helpHeight+10), m.width, ""))
+		return view
+	}
+	rows := wrapTickers(m.filterTickers, width-10)
+	tickerStyles := theme.BuildMarketStyles(m.app.Styles, m.marketResolver, m.terminalDark, true)
+	for i, row := range rows {
+		tickers := strings.Fields(row)
+		for j := range tickers {
+			tickers[j] = tickerStyles.TextBold(tickers[j])
+		}
+		rows[i] = strings.Join(tickers, "  ")
+	}
+	visibleRows := max(1, m.height-helpHeight-9)
+	m.filterOffset = min(m.filterOffset, max(0, len(rows)-visibleRows))
+	end := min(len(rows), m.filterOffset+visibleRows)
+	tickerLabel := "Ticker:"
+	if m.filterFocus == 0 {
+		tickerLabel = m.app.Styles.Accent.Bold(true).Render(tickerLabel)
+	}
+	content := tickerLabel + " " + m.filterInput.View() + "\n\n" + strings.Join(rows[m.filterOffset:end], "\n") + "\n\n"
+	if m.filterError != "" {
+		content += "\n" + m.app.Styles.Error.Render(m.filterError)
+	}
+	check := "[ ] Filter active"
+	if m.filterEnabled {
+		check = "[x] Filter active"
+	}
+	if m.filterFocus == 1 {
+		check = m.app.Styles.Accent.Bold(true).Render("> " + check)
+	}
+	clear := "[Clear all]"
+	if m.filterFocus == 2 {
+		clear = m.app.Styles.Accent.Bold(true).Reverse(true).Render(" Clear all ")
+	}
+	apply := "[Apply]"
+	if m.filterFocus == 3 {
+		apply = m.app.Styles.Accent.Bold(true).Reverse(true).Render(" Apply ")
+	}
+	content += "\n" + check + "  " + clear + "  " + apply
+	content += "\n" + help
+	box := m.app.Styles.Popup.Border(lipgloss.RoundedBorder()).Padding(1, 2).Width(width - 6).Render(content)
+	base := lipgloss.NewLayer(lipgloss.Place(m.width, m.height, lipgloss.Left, lipgloss.Top, view.Content))
+	x, y := max(0, (m.width-lipgloss.Width(box))/2), max(0, (m.height-lipgloss.Height(box))/2)
+	overlay := lipgloss.NewLayer(box).X(x).Y(y).Z(1)
+	view.SetContent(lipgloss.NewCompositor(base, overlay).Render())
+	if m.filterFocus == 0 && !m.filterInput.VirtualCursor() {
+		view.Cursor = m.filterInput.Cursor()
+		if view.Cursor != nil {
+			view.Cursor.Position.X += x + 3 + ansi.StringWidth("Ticker: ")
+			view.Cursor.Position.Y += y + 2
+		}
+	}
+	return view
+}
+
+const filterHelpText = "Tab/⇧Tab focus · Space toggle · Enter apply · Ctrl+Enter add/clear · PgUp/PgDn scroll · Esc cancel"
+
+func (m *Model) filterPopupWidth() int {
+	width := 0
+	for _, ticker := range m.filterTickers {
+		width = max(width, ansi.StringWidth(ticker)+4)
+	}
+	return width
+}
+
+func wrapTickers(tickers []string, width int) []string {
+	var rows []string
+	line := ""
+	for _, ticker := range tickers {
+		if line != "" && ansi.StringWidth(line)+2+ansi.StringWidth(ticker) > width {
+			rows = append(rows, line)
+			line = ""
+		}
+		if line != "" {
+			line += "  "
+		}
+		line += ticker
+	}
+	if line != "" {
+		rows = append(rows, line)
+	}
+	return rows
 }
 
 func (m *Model) View() tea.View {
@@ -870,7 +1182,13 @@ func (m *Model) View() tea.View {
 	if m.result.Active() {
 		lines = append(lines, m.result.View())
 	} else {
-		heading := m.app.Styles.Accent.Render("WL: "+m.listName()) + m.app.Styles.TextLight(" · Sort: "+m.app.Settings.Sort)
+		watchlistLabel := "WL: " + m.listName()
+		marker := ""
+		if m.activeFilter().Enabled {
+			marker = " " + m.app.Styles.Warning.Bold(true).Render("[Filtered]")
+			watchlistLabel = ansi.Truncate(watchlistLabel, max(0, m.width-ansi.StringWidth(" · Sort: "+m.app.Settings.Sort)-ansi.StringWidth(" [Filtered]")), "…")
+		}
+		heading := m.app.Styles.Accent.Render(watchlistLabel) + marker + m.app.Styles.TextLight(" · Sort: "+m.app.Settings.Sort)
 		if err := errors.Join(m.snapshot.WatchlistError, m.snapshot.Status); err != nil {
 			heading = m.app.Styles.Error.Render(cleanAlertText(err.Error())) + " · " + heading
 		}
@@ -891,6 +1209,9 @@ func (m *Model) View() tea.View {
 	lines = append(lines, footer)
 	view.SetContent(strings.Join(lines, "\n"))
 	view.SetContent(m.renderAlert(view.Content))
+	if m.filterOpen {
+		return m.filterView(view)
+	}
 	m.setCommandCursor(&view)
 	return view
 }
@@ -924,8 +1245,12 @@ func (m *Model) footer() string {
 	}
 	parts := []string{
 		"F10/^C/^D Exit", "Tab Nxt", "^Tab/⇧Tab Prv", "F2 Sort: " + m.app.Settings.Sort,
-		summaryMode, "↑↓/Pg Scr", "Ctrl+Home/End Top/Bot",
+		summaryMode,
 	}
+	if !m.result.Active() && len(m.app.Watchlists) > 0 {
+		parts = append(parts, "F4 Filter")
+	}
+	parts = append(parts, "↑↓/Pg Scr", "Ctrl+Home/End Top/Bot")
 	if m.result.Active() {
 		parts = []string{"F10/^C/^D Exit", "Home Watchlist", "↑↓/Pg Scr", "Ctrl+Home/End Top/Bot"}
 	}
