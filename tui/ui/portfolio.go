@@ -89,6 +89,9 @@ func (m *Model) updateSummary() {
 	}
 	if m.app.Settings.FollowWatchlist && len(m.snapshot.Lists) != 0 {
 		symbols, scope = m.visibleSymbols(), "Watchlist: "+m.listName()
+		if m.activeFilter().Enabled {
+			scope += " [Filtered]"
+		}
 	}
 	rates := m.snapshot.FXRates()
 	totals := make(map[string]*summary.CurrencySummary)

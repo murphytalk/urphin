@@ -3,6 +3,7 @@ package setup
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -210,5 +211,31 @@ func TestLoadSettingsDefaultsTableAlignmentToLeft(t *testing.T) {
 	}
 	if settings.TableAlignment != "left" {
 		t.Fatalf("TableAlignment = %q, want %q", settings.TableAlignment, "left")
+	}
+}
+
+func TestWatchlistFiltersRoundTripAndLegacyDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.yaml")
+	want := &c.Settings{WatchlistFilters: map[string]c.WatchlistFilter{
+		"Growth": {Enabled: true, Tickers: []string{"AAPL", "NVDA"}},
+		"Japan":  {Tickers: []string{"7203.T"}},
+	}}
+	if err := SaveSettings(path, want); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	got, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if !reflect.DeepEqual(got.WatchlistFilters, want.WatchlistFilters) {
+		t.Fatalf("WatchlistFilters = %#v, want %#v", got.WatchlistFilters, want.WatchlistFilters)
+	}
+	legacy := writeCfg(t, "interval: 10\n")
+	got, err = LoadSettings(legacy)
+	if err != nil {
+		t.Fatalf("LoadSettings legacy: %v", err)
+	}
+	if got.WatchlistFilters != nil {
+		t.Fatalf("legacy WatchlistFilters = %#v, want nil (filter off)", got.WatchlistFilters)
 	}
 }
