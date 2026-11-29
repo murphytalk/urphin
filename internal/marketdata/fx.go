@@ -53,12 +53,13 @@ func currencyRateQuotes(pairs []string, rates c.CurrencyRates) []c.AssetQuote {
 	return quotes
 }
 
-func requestFxPairRates(ctx context.Context, pairs []string, targetCurrency string, requests chan<- []string) error {
+func requestFxPairRates(ctx context.Context, pairs []string, targetCurrency string, requests, pairRequests chan<- []string) error {
 	if targetCurrency == "" {
 		targetCurrency = "USD"
 	}
 	targetCurrency = strings.ToUpper(strings.TrimSpace(targetCurrency))
 	currencies := make(map[string]struct{})
+	var directPairs []string
 	for _, pair := range pairs {
 		from, to, ok := c.ParseCurrencyPair(pair)
 		if !ok {
@@ -71,20 +72,28 @@ func requestFxPairRates(ctx context.Context, pairs []string, targetCurrency stri
 		case to:
 			currencies[from] = struct{}{}
 		default:
-			slog.Warn("Skipping FX pair that does not include base currency", "pair", pair, "base_currency", targetCurrency)
+			directPairs = append(directPairs, from+to)
 		}
 	}
-	if len(currencies) == 0 {
-		return nil
+	if len(currencies) > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case requests <- cloneSymbols(currencies):
+		default:
+			return errors.New("FX rate request queue is full")
+		}
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case requests <- cloneSymbols(currencies):
-		return nil
-	default:
-		return errors.New("FX rate request queue is full")
+	if len(directPairs) > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case pairRequests <- directPairs:
+		default:
+			return errors.New("FX pair rate request queue is full")
+		}
 	}
+	return nil
 }
 
 func (o *Service) handleRates(rates c.CurrencyRates) {

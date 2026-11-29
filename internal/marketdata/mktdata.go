@@ -160,6 +160,7 @@ type Service struct {
 	factories        MktFeedFactoryMap
 	router           router
 	fxRequests       chan []string
+	fxPairRequests   chan []string
 	targetCurrency   string
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -199,7 +200,8 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 		router:    newRouter(),
 		chanError: make(chan error, errChanSize), chanQuotes: make(chan c.QuoteUpdate, quoteQueueSize),
 		chanOptionQuotes: make(chan c.OptionQuote, quoteChanSize), chanRates: make(chan c.CurrencyRates, quoteChanSize),
-		fxRequests: make(chan []string, quoteChanSize),
+		fxRequests:     make(chan []string, quoteChanSize),
+		fxPairRequests: make(chan []string, quoteChanSize),
 	}
 	m.workerCtx, m.workerCancel = context.WithCancel(context.Background())
 	for source, feed := range feeds {
@@ -210,6 +212,8 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 }
 
 func (m *Service) Start(config mktfeed.MktDataConfig) error {
+	started := time.Now()
+	slog.Debug("Starting market-data service", "target_currency", config.TargetCurrency, "fx_pair_count", len(config.FxPairs))
 	m.mu.Lock()
 	err := m.start(cloneMktDataConfig(config))
 	startDone := m.startDone
@@ -217,7 +221,9 @@ func (m *Service) Start(config mktfeed.MktDataConfig) error {
 	if err != nil {
 		return err
 	}
-	return <-startDone
+	err = <-startDone
+	slog.Debug("Market-data service startup completed", "duration", time.Since(started), "error", err)
+	return err
 }
 
 func (m *Service) RegisterMktDataFeed(source c.QuoteSource, feed mktfeed.MktDataFeed) {
@@ -270,12 +276,13 @@ func newYahooPriceFeed(config mktfeed.MktDataConfig, ctx context.Context, api *u
 	}, price.WithRefreshInterval(config.RefreshInterval))
 }
 
-func newYahooCurrencyRateMonitor(config mktfeed.MktDataConfig, ctx context.Context, api *unaryClientYahoo.UnaryAPI, mktCache c.Cache, errors chan error, updates chan c.CurrencyRates, requests chan []string) c.MonitorCurrencyRate {
+func newYahooCurrencyRateMonitor(config mktfeed.MktDataConfig, ctx context.Context, api *unaryClientYahoo.UnaryAPI, mktCache c.Cache, errors chan error, updates chan c.CurrencyRates, requests, pairRequests chan []string) c.MonitorCurrencyRate {
 	monitor := currencyRate.NewMonitorCurrencyRateYahoo(currencyRate.Config{
 		Ctx:                      ctx,
 		UnaryAPI:                 api,
 		ChanUpdateCurrencyRates:  updates,
 		ChanRequestCurrencyRates: requests,
+		ChanRequestCurrencyPairs: pairRequests,
 		ChanError:                errors,
 		Cache:                    mktCache,
 	})
@@ -387,16 +394,14 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 		from, to, ok := c.ParseCurrencyPair(pair)
 		if !ok {
 			slog.Warn("Skipping invalid FX pair", "pair", pair)
-		} else if from == config.TargetCurrency || to == config.TargetCurrency {
-			o.fxPairSet[from+to] = struct{}{}
 		} else {
-			slog.Warn("Skipping FX pair that does not include base currency", "pair", pair, "base_currency", config.TargetCurrency)
+			o.fxPairSet[from+to] = struct{}{}
 		}
 	}
 	o.mktCache = cache.New(config.CachePath)
 	o.yahooAPI = newYahooAPI(o.mktCache, config.RandomMktData)
 
-	o.currencyRates = newYahooCurrencyRateMonitor(config, o.ctx, o.yahooAPI, o.mktCache, o.chanError, o.chanRates, o.fxRequests)
+	o.currencyRates = newYahooCurrencyRateMonitor(config, o.ctx, o.yahooAPI, o.mktCache, o.chanError, o.chanRates, o.fxRequests, o.fxPairRequests)
 	if config.RandomMktData {
 		slog.Warn("Only random market-data feed is enabled")
 	} else {
@@ -436,7 +441,7 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 		o.beginCleanup(fmt.Errorf("start Yahoo currency-rate monitor: %w", err))
 		return nil
 	}
-	if err := requestFxPairRates(o.ctx, cloneSymbols(o.fxPairSet), o.targetCurrency, o.fxRequests); err != nil {
+	if err := requestFxPairRates(o.ctx, cloneSymbols(o.fxPairSet), o.targetCurrency, o.fxRequests, o.fxPairRequests); err != nil {
 		slog.Warn("Queue initial FX rate request", "error", err)
 	}
 

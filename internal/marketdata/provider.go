@@ -273,7 +273,7 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 			case <-ctx.Done():
 				return
 			}
-			slog.Debug("Market-data reconciliation completed", "source", source, "generation", generation, "desired_count", len(symbols), "quote_count", len(event.quotes), "seed_targets", len(seeds), "stage", event.stage, "error", event.err)
+			slog.Debug("Market-data reconciliation completed", "source", source, "generation", generation, "startup", startup, "desired_count", len(symbols), "quote_count", len(event.quotes), "seed_targets", len(seeds), "stage", event.stage, "error", event.err)
 			if event.err != nil {
 				timer := time.NewTimer(backoff)
 				select {
