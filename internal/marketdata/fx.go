@@ -98,7 +98,20 @@ func requestFxPairRates(ctx context.Context, pairs []string, targetCurrency stri
 
 func (o *Service) handleRates(rates c.CurrencyRates) {
 	for _, quote := range currencyRateQuotes(cloneSymbols(o.fxPairSet), rates) {
+		if _, covered := o.coveredSymbols[quote.Symbol]; covered {
+			continue
+		}
 		o.fxQuotes[quote.Symbol] = quote
 		o.handleQuote(c.QuoteSourceYahoo, c.NewQuoteUpdate(quote, 0, 0))
 	}
+}
+
+func (o *Service) uncoveredFXPairs(pairs []string) []string {
+	uncovered := make([]string, 0, len(pairs))
+	for _, pair := range pairs {
+		if _, covered := o.coveredSymbols[pair]; !covered {
+			uncovered = append(uncovered, pair)
+		}
+	}
+	return uncovered
 }

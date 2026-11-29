@@ -238,6 +238,14 @@ func (o *Service) handleQuoteTo(source c.QuoteSource, update c.QuoteUpdate, targ
 			}
 		}
 	}
+	if accepted.Class == c.AssetClassFx {
+		_, covered := o.coveredSymbols[symbol]
+		if source != c.QuoteSourceYahoo || !covered {
+			if quote, ok := accepted.ToAssetQuote(nil); ok {
+				o.fxQuotes[symbol] = quote
+			}
+		}
+	}
 	if accepted.QuotePrice != nil {
 		o.priceMu.Lock()
 		o.prices[symbol] = accepted.QuotePrice.Price
