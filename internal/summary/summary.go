@@ -1,7 +1,10 @@
 package summary
 
 import (
+	"strings"
+
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	c "github.com/murphytalk/urphin/internal"
 	"github.com/murphytalk/urphin/internal/theme"
 )
@@ -50,5 +53,38 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 
 // View rendering hook for bubbletea
 func (m *Model) View() string {
-	return m.currencyView()
+	if m.width <= 0 {
+		return ""
+	}
+	leftWidth, rightWidth := m.panelWidths()
+	left, right := m.watchSummaryLines(leftWidth), m.fxGridLines(rightWidth)
+	lines := make([]string, max(len(left), len(right)))
+	for i := range lines {
+		var leftLine, rightLine string
+		if i < len(left) {
+			leftLine = left[i]
+		}
+		if i < len(right) {
+			rightLine = right[i]
+		}
+		lines[i] = leftLine + strings.Repeat(" ", max(0, leftWidth-ansi.StringWidth(leftLine))) +
+			strings.Repeat(" ", max(0, rightWidth-ansi.StringWidth(rightLine))) + rightLine
+	}
+	lines = append(lines, m.styles.TextLine(strings.Repeat("━", m.width)))
+	return strings.Join(lines, "\n")
+}
+
+func (m *Model) panelWidths() (left, right int) {
+	right = m.fxGridNaturalWidth(m.width - min(60, m.width/2))
+	return m.width - right, right
+}
+
+// Height reserves taller panel height plus shared separator.
+func (m *Model) Height() int {
+	if m.width <= 0 {
+		return 0
+	}
+	left := 1 + 3*len(m.currencies)
+	_, rightWidth := m.panelWidths()
+	return max(left, len(m.fxGridLines(rightWidth))) + 1
 }

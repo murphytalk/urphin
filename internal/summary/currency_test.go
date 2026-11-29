@@ -114,13 +114,15 @@ var _ = Describe("FX summary rates", func() {
 		m.Update(s.SetCurrencySummariesMsg{Scope: "Main", FXRates: rates})
 		rates["EURUSD"] = c.QuotePrice{Price: 999}
 		m.Update(tea.WindowSizeMsg{Width: 60})
-		line := strings.Split(ansi.Strip(m.View()), "\n")[0]
-		Expect(line).To(HaveSuffix("EURUSD 1.0856 (N/A) • USDJPY 160.00 (N/A)"))
-		Expect(ansi.StringWidth(line)).To(Equal(60))
+		lines := strings.Split(ansi.Strip(m.View()), "\n")
+		Expect(lines[0]).To(HaveSuffix("EURUSD 1.0856 (N/A)"))
+		Expect(lines[1]).To(HaveSuffix("USDJPY 160.00 (N/A)"))
+		Expect(ansi.StringWidth(lines[0])).To(Equal(60))
 		for width := 1; width < 60; width++ {
 			m.Update(tea.WindowSizeMsg{Width: width})
-			line := strings.Split(ansi.Strip(m.View()), "\n")[0]
-			Expect(ansi.StringWidth(line)).To(BeNumerically("<=", width))
+			for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
+				Expect(ansi.StringWidth(line)).To(BeNumerically("<=", width))
+			}
 		}
 	})
 })
