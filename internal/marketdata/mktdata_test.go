@@ -886,6 +886,21 @@ func TestConfiguredIndexesRouteByCapability(t *testing.T) {
 			awaitProviderStatus(t, service, c.QuoteSourceAlpaca, func(status ProviderStatus) bool {
 				return !status.Pending && slices.Equal(status.AppliedSymbols, test.want)
 			})
+			if test.name == "supported" {
+				sub, err := service.Service.Subscribe([]string{"^GSPC", "^DJI"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer sub.Close()
+				service.mu.Lock()
+				service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{
+					Symbol: "^GSPC", Class: c.AssetClassStock, QuotePrice: c.QuotePrice{Price: 5000},
+				}, 0, 0))
+				service.mu.Unlock()
+				awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+					return !status.Pending && slices.Equal(status.AppliedSymbols, []string{"^DJI"})
+				})
+			}
 		})
 	}
 }

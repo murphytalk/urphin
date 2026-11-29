@@ -314,6 +314,11 @@ func (o *Service) providerSymbols(source c.QuoteSource, symbols []string) []stri
 			if _, fxPair := o.fxPairSet[symbol]; fxPair {
 				continue
 			}
+			if _, index := o.indexSet[symbol]; index {
+				if _, covered := o.coveredSymbols[symbol]; covered {
+					continue
+				}
+			}
 		}
 		if o.providerSupports(source, symbol) {
 			filtered = append(filtered, symbol)
