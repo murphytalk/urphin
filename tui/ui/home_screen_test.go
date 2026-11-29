@@ -693,7 +693,7 @@ func TestFilterPopupApplyAndEscape(t *testing.T) {
 		t.Fatalf("third Tab focus = %d, want Apply", m.filterFocus)
 	}
 	view := m.View().Content
-	if !strings.Contains(ansi.Strip(view), "Ctrl+Enter add/clear") || !strings.Contains(ansi.Strip(view), "Esc cancel") {
+	if !strings.Contains(ansi.Strip(view), "Ctrl+J/Ctrl+Enter add/clear") || !strings.Contains(ansi.Strip(view), "Esc cancel") {
 		t.Fatal("popup shortcut help missing")
 	}
 	if !strings.Contains(ansi.Strip(view), " Apply ") {
@@ -717,6 +717,12 @@ func TestFilterPopupApplyAndEscape(t *testing.T) {
 		t.Fatal("Clear all did not clear the active draft")
 	}
 	m.filterFocus = 0
+	m.filterInput.SetValue("MSFT")
+	m.Update(uiTestKey('j', tea.ModCtrl))
+	if !reflect.DeepEqual(m.filterTickers, []string{"MSFT"}) {
+		t.Fatalf("Ctrl+J did not add ticker: %v", m.filterTickers)
+	}
+	m.filterTickers = nil
 	m.filterInput.SetValue("OUT")
 	m.Update(uiTestKey(tea.KeyEnter, tea.ModCtrl))
 	if m.filterError == "" || len(m.filterTickers) != 0 {
