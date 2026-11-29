@@ -3,7 +3,6 @@ package summary
 import (
 	"cmp"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 
@@ -43,18 +42,7 @@ func (m *Model) setCurrencies(msg SetCurrencySummariesMsg) {
 	})
 }
 
-// Height lets the layout owner reserve the heading, three lines per currency, and separator.
-func (m *Model) Height() int {
-	if m.width <= 0 {
-		return 0
-	}
-	return 3*len(m.currencies) + 2
-}
-
-func (m *Model) currencyView() string {
-	if m.width <= 0 {
-		return ""
-	}
+func (m *Model) watchSummaryLines(width int) []string {
 	scope := singleLine(m.scope)
 	if scope == "" {
 		scope = "Portfolio"
@@ -63,31 +51,20 @@ func (m *Model) currencyView() string {
 	if name, watchlist := strings.CutPrefix(scope, "Watchlist: "); watchlist {
 		headingText = m.styles.TextBold("Summary: Watchlist: ") + m.styles.Accent.Render(name)
 	}
-	heading := ansi.Truncate(headingText, m.width, "")
-	if len(m.fxPairs) > 0 {
-		pairTexts := make([]string, 0, len(m.fxPairs))
-		for _, pair := range m.fxPairs {
-			pairTexts = append(pairTexts, m.styles.TextBold(pair)+" "+m.fxRateText(m.fxRates[pair]))
-		}
-		pairs := strings.Join(pairTexts, m.styles.TextLabel(" • "))
-		pairs = ansi.Truncate(pairs, m.width, "…")
-		heading = ansi.Truncate(heading, max(0, m.width-ansi.StringWidth(pairs)-1), "…")
-		heading += strings.Repeat(" ", max(0, m.width-ansi.StringWidth(heading)-ansi.StringWidth(pairs))) + pairs
-	}
+	heading := ansi.Truncate(headingText, width, "")
 	lines := []string{heading}
-	rows, ok := m.currencyGridLines(true)
+	rows, ok := m.currencyGridLines(width, true)
 	if !ok {
-		rows, ok = m.currencyGridLines(false)
+		rows, ok = m.currencyGridLines(width, false)
 	}
 	if ok {
 		lines = append(lines, rows...)
 	} else {
 		for _, currency := range m.currencies {
-			lines = append(lines, m.currencyLines(currency)...)
+			lines = append(lines, m.currencyLines(currency, width)...)
 		}
 	}
-	lines = append(lines, m.styles.TextLine(strings.Repeat("━", m.width)))
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 type currencyGridRow struct {
@@ -95,7 +72,7 @@ type currencyGridRow struct {
 	labels, amounts, changeLabels, changes [3]string
 }
 
-func (m *Model) currencyGridLines(percent bool) ([]string, bool) {
+func (m *Model) currencyGridLines(width int, percent bool) ([]string, bool) {
 	rows := make([]currencyGridRow, 0, len(m.currencies))
 	var widths [5]int
 	for _, s := range m.currencies {
@@ -146,12 +123,12 @@ func (m *Model) currencyGridLines(percent bool) ([]string, bool) {
 	if len(rows) == 0 {
 		return nil, true
 	}
-	if widths[0]+widths[1]+widths[2]+widths[3]+widths[4]+4 > m.width {
+	if widths[0]+widths[1]+widths[2]+widths[3]+widths[4]+4 > width {
 		return nil, false
 	}
 	gridRows := make([]grid.Row, 0, len(rows))
 	for _, row := range rows {
-		gridRows = append(gridRows, grid.Row{Width: m.width, Cells: []grid.Cell{
+		gridRows = append(gridRows, grid.Row{Width: width, Cells: []grid.Cell{
 			{Text: row.currency, Width: widths[0]},
 			{Text: strings.Join(row.labels[:], "\n"), Width: widths[1], Align: grid.Right},
 			{Text: strings.Join(row.amounts[:], "\n"), Width: widths[2], Align: grid.Right},
@@ -166,20 +143,7 @@ type currencyLineParts struct {
 	prefix, amount, changePrefix, change string
 }
 
-func (m *Model) fxRateText(quote c.QuotePrice) string {
-	if quote.Price <= 0 || math.IsNaN(quote.Price) || math.IsInf(quote.Price, 0) {
-		return m.styles.TextLabel("N/A")
-	}
-	text := u.ConvertFloatToString(quote.Price, true)
-	change := quote.Price - quote.PricePrevClose
-	percent := change / quote.PricePrevClose * 100
-	if quote.PricePrevClose <= 0 || math.IsNaN(percent) || math.IsInf(percent, 0) {
-		return m.styles.TextLight(text + " (N/A)")
-	}
-	return theme.FormatChange(m.styles, change, percent, text+" ("+changePercentText(percent)+"%)")
-}
-
-func (m *Model) currencyLines(s CurrencySummary) []string {
+func (m *Model) currencyLines(s CurrencySummary, width int) []string {
 	type layout struct {
 		compact, percent bool
 	}
@@ -206,7 +170,7 @@ func (m *Model) currencyLines(s CurrencySummary) []string {
 			changePadding := changeEnd - amountEnd - ansi.StringWidth(part.changePrefix) - ansi.StringWidth(part.change)
 			line := part.prefix + strings.Repeat(" ", amountPadding) + part.amount + part.changePrefix +
 				strings.Repeat(" ", changePadding) + part.change
-			if ansi.StringWidth(line) > m.width {
+			if ansi.StringWidth(line) > width {
 				if layouts[metric].percent {
 					layouts[metric].percent = false
 					changed = true
@@ -219,13 +183,13 @@ func (m *Model) currencyLines(s CurrencySummary) []string {
 		}
 		if !changed {
 			for metric, line := range lines {
-				if ansi.StringWidth(line) > m.width {
+				if ansi.StringWidth(line) > width {
 					part := m.currencyLineParts(s, metric, layouts[metric].compact, layouts[metric].percent)
 					lines[metric] = part.prefix + part.amount + part.changePrefix + part.change
 				}
 			}
 			for i, line := range lines {
-				lines[i] = ansi.Truncate(line, m.width, "")
+				lines[i] = ansi.Truncate(line, width, "")
 			}
 			return lines
 		}
