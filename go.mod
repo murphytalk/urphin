@@ -6,7 +6,6 @@ require (
 	charm.land/bubbles/v2 v2.2.1
 	charm.land/bubbletea/v2 v2.1.1
 	charm.land/lipgloss/v2 v2.0.6
-	github.com/acarl005/stripansi v0.0.0-20180116102854-5a71ef0e047d
 	github.com/achannarasappa/term-grid v0.2.4
 	github.com/alpacahq/alpaca-trade-api-go/v3 v3.11.0
 	github.com/antlr4-go/antlr/v4 v4.13.1
@@ -19,7 +18,6 @@ require (
 	github.com/longbridge/openapi-protocol/go v0.5.0
 	github.com/lucasb-eyer/go-colorful v1.4.1
 	github.com/mattn/go-runewidth v0.0.30
-	github.com/muesli/reflow v0.3.0
 	github.com/onsi/ginkgo/v2 v2.33.1
 	github.com/onsi/gomega v1.44.0
 	github.com/rivo/uniseg v0.4.7
@@ -61,6 +59,7 @@ require (
 	github.com/longbridge/openapi-protobufs/gen/go v0.7.0 // indirect
 	github.com/mailru/easyjson v0.7.7 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
+	github.com/muesli/reflow v0.3.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/vmihailenco/msgpack/v5 v5.3.0 // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect

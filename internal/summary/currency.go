@@ -35,7 +35,6 @@ type SetCurrencySummariesMsg struct {
 
 func (m *Model) setCurrencies(msg SetCurrencySummariesMsg) {
 	// Portfolio owner supplies scoped totals; this renderer never queries feeds or the backend.
-	m.native = true
 	m.scope = msg.Scope
 	m.currencies = slices.Clone(msg.Summaries)
 	m.fxRates = maps.Clone(msg.FXRates)
@@ -49,13 +48,7 @@ func (m *Model) Height() int {
 	if m.width <= 0 {
 		return 0
 	}
-	if m.native {
-		return 3*len(m.currencies) + 2
-	}
-	if m.width < 80 {
-		return 0
-	}
-	return 2
+	return 3*len(m.currencies) + 2
 }
 
 func (m *Model) currencyView() string {

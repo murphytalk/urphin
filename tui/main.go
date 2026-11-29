@@ -240,18 +240,16 @@ func run() (code int) {
 		ctx.Settings = &c.Settings{}
 	}
 	if err := setup.LoadOrCreate(ctx.Settings, settingsPath, setup.LoadSettings, &c.Settings{
-		RefreshInterval:                   30,
-		Separate:                          true,
-		ExtraInfoExchange:                 true,
-		ExtraInfoFundamentals:             true,
-		ShowSummary:                       true,
-		ShowPositions:                     true,
-		TableAlignment:                    "left",
-		CurrencyConvertSummaryOnly:        true,
-		CurrencyDisableUnitCostConversion: true,
-		Sort:                              "ticker",
-		FollowWatchlist:                   true,
-		BaseCurrency:                      "USD",
+		RefreshInterval:       30,
+		Separate:              true,
+		ExtraInfoExchange:     true,
+		ExtraInfoFundamentals: true,
+		ShowSummary:           true,
+		ShowPositions:         true,
+		TableAlignment:        "left",
+		Sort:                  "ticker",
+		FollowWatchlist:       true,
+		BaseCurrency:          "USD",
 	}); err != nil {
 		slog.Error("Failed to load UI settings", "error", err)
 		fmt.Fprintln(os.Stderr, err)
