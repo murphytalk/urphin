@@ -144,16 +144,9 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	}
 	fxPairs := make([]string, 0, len(fxPairConfigs))
 	fxPairSet := make(map[string]struct{}, len(fxPairConfigs))
-	baseCurrency := strings.ToUpper(strings.TrimSpace(app.Settings.BaseCurrency))
-	if baseCurrency == "" {
-		baseCurrency = "USD"
-	}
 	for _, pair := range fxPairConfigs {
 		from, to, ok := c.ParseCurrencyPair(pair)
 		if !ok {
-			continue
-		}
-		if baseCurrency != from && baseCurrency != to {
 			continue
 		}
 		symbol := from + to

@@ -389,8 +389,11 @@ func (m *MktDataFeed) runSnapshotWorker() {
 		case <-m.ctx.Done():
 			return
 		case job := <-m.snapshotJobs:
+			started := time.Now()
+			slog.Debug("Requesting Alpaca quote snapshots", "operation_id", job.operationID, "generation", job.generation, "symbol_count", len(job.symbols), "symbols", job.symbols)
 			entries, err := getQuoteEntries(job.ctx, m.snapshotClient, job.symbols)
 			job.cancel()
+			slog.Debug("Alpaca quote snapshot request completed", "operation_id", job.operationID, "generation", job.generation, "duration", time.Since(started), "snapshot_count", len(entries), "error", err)
 			select {
 			case m.events <- feedEvent{kind: eventSnapshot, operationID: job.operationID, generation: job.generation, entries: entries, err: err}:
 			case <-m.ctx.Done():
@@ -425,7 +428,11 @@ func (m *MktDataFeed) runStreamWorker() {
 				if job.kind == streamConnect {
 					m.sendStreamResult(job, nil)
 				} else {
-					m.sendStreamResult(job, subscriptions.Reconcile(job.ctx, job.symbols, job.visible))
+					started := time.Now()
+					slog.Debug("Reconciling Alpaca quote stream subscriptions", "operation_id", job.operationID, "symbol_count", len(job.symbols), "symbols", job.symbols)
+					err := subscriptions.Reconcile(job.ctx, job.symbols, job.visible)
+					slog.Debug("Alpaca quote stream subscription reconciliation completed", "operation_id", job.operationID, "duration", time.Since(started), "error", err)
+					m.sendStreamResult(job, err)
 				}
 			}
 			continue
@@ -451,8 +458,10 @@ func (m *MktDataFeed) runStreamWorker() {
 				},
 			}
 			client = m.streamClientFactory(nil, callbacks)
+			started := time.Now()
+			slog.Debug("Connecting Alpaca quote stream", "operation_id", job.operationID)
 			err := client.Connect(m.ctx)
-			slog.Debug("Alpaca quote stream connection completed", "symbol_count", len(job.symbols), "error", err)
+			slog.Debug("Alpaca quote stream connection completed", "operation_id", job.operationID, "duration", time.Since(started), "symbol_count", len(job.symbols), "error", err)
 			if err != nil {
 				client = nil
 				m.sendStreamResult(job, err)

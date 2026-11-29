@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -164,6 +165,7 @@ func (s *Service) subscribeLocked(snapshot Snapshot, ctx context.Context) error 
 		set[symbol] = struct{}{}
 	}
 	demand := slices.Sorted(maps.Keys(set))
+	slog.Debug("Reconciling portfolio quote subscription", "portfolio_symbols", snapshot.Symbols, "fx_pairs", s.fx, "symbols", demand)
 	visible := s.visible(snapshot)
 	if err := errors.Join(ctx.Err(), s.ctx.Err()); err != nil {
 		return err

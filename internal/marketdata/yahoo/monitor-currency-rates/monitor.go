@@ -48,16 +48,18 @@ type rateFetch struct {
 	targetID   uint64
 	target     string
 	currencies []string
+	pairs      []string
 	publish    bool
 	waiters    []chan error
 	cancel     context.CancelFunc
 }
 
 type fetchResult struct {
-	id       uint64
-	targetID uint64
-	rates    c.CurrencyRates
-	err      error
+	id        uint64
+	targetID  uint64
+	rates     c.CurrencyRates
+	pairRates c.CurrencyRates
+	err       error
 }
 
 // MonitorCurrencyRateYahoo owns all target and rate-cache state in one loop.
@@ -71,6 +73,7 @@ type MonitorCurrencyRateYahoo struct {
 	cache                    c.Cache
 	chanUpdateCurrencyRates  chan c.CurrencyRates
 	chanRequestCurrencyRates chan []string
+	chanRequestCurrencyPairs chan []string
 	chanError                chan error
 	stopOnce                 sync.Once
 	stopErr                  error
@@ -82,6 +85,7 @@ type Config struct {
 	UnaryAPI                 *unary.UnaryAPI
 	ChanUpdateCurrencyRates  chan c.CurrencyRates
 	ChanRequestCurrencyRates chan []string
+	ChanRequestCurrencyPairs chan []string
 	ChanError                chan error
 	Cache                    c.Cache
 }
@@ -98,6 +102,7 @@ func NewMonitorCurrencyRateYahoo(config Config) *MonitorCurrencyRateYahoo {
 		unaryAPI: config.UnaryAPI, cache: config.Cache,
 		chanUpdateCurrencyRates:  config.ChanUpdateCurrencyRates,
 		chanRequestCurrencyRates: config.ChanRequestCurrencyRates,
+		chanRequestCurrencyPairs: config.ChanRequestCurrencyPairs,
 		chanError:                config.ChanError,
 	}
 	go monitor.run()
@@ -148,8 +153,11 @@ type rateOwner struct {
 	targetID            uint64
 	targetCurrency      string
 	currencyRateCache   c.CurrencyRates
+	pairRateCache       c.CurrencyRates
 	requestedCurrencies map[string]struct{}
 	pendingCurrencies   map[string]struct{}
+	requestedPairs      map[string]struct{}
+	pendingPairs        map[string]struct{}
 	pendingPublish      bool
 	pendingWaiters      []chan error
 	active              *rateFetch
@@ -164,14 +172,17 @@ type rateOwner struct {
 func (m *MonitorCurrencyRateYahoo) run() {
 	defer close(m.done)
 	owner := &rateOwner{
-		monitor: m, currencyRateCache: make(c.CurrencyRates),
+		monitor: m, currencyRateCache: make(c.CurrencyRates), pairRateCache: make(c.CurrencyRates),
 		requestedCurrencies: make(map[string]struct{}), pendingCurrencies: make(map[string]struct{}),
+		requestedPairs: make(map[string]struct{}), pendingPairs: make(map[string]struct{}),
 		results: make(chan fetchResult, 1),
 	}
 	for {
 		var requests <-chan []string
+		var pairRequests <-chan []string
 		if owner.started {
 			requests = m.chanRequestCurrencyRates
+			pairRequests = m.chanRequestCurrencyPairs
 		}
 		var updates chan c.CurrencyRates
 		if owner.pendingUpdate != nil {
@@ -196,6 +207,8 @@ func (m *MonitorCurrencyRateYahoo) run() {
 			}
 		case currencies := <-requests:
 			owner.request(currencies)
+		case pairs := <-pairRequests:
+			owner.requestPairs(pairs)
 		case result := <-owner.results:
 			owner.finish(result)
 		case updates <- owner.pendingUpdate:
@@ -244,6 +257,9 @@ func (owner *rateOwner) setTarget(target string, reply chan error) {
 	for currency := range owner.requestedCurrencies {
 		owner.pendingCurrencies[currency] = struct{}{}
 	}
+	for pair := range owner.requestedPairs {
+		owner.pendingPairs[pair] = struct{}{}
+	}
 	owner.pendingWaiters = append(owner.pendingWaiters, reply)
 	owner.startNext()
 }
@@ -267,22 +283,44 @@ func (owner *rateOwner) request(currencies []string) {
 	owner.startNext()
 }
 
+func (owner *rateOwner) requestPairs(pairs []string) {
+	for _, pair := range pairs {
+		from, to, ok := c.ParseCurrencyPair(pair)
+		if !ok || from == to {
+			continue
+		}
+		pair = from + to
+		owner.requestedPairs[pair] = struct{}{}
+		if _, exists := owner.pairRateCache[pair]; exists {
+			continue
+		}
+		if owner.active != nil && slices.Contains(owner.active.pairs, pair) {
+			owner.active.publish = true
+			continue
+		}
+		owner.pendingPairs[pair] = struct{}{}
+	}
+	owner.startNext()
+}
+
 func (owner *rateOwner) startNext() {
 	if owner.active != nil {
 		return
 	}
-	if len(owner.pendingCurrencies) == 0 {
+	if len(owner.pendingCurrencies) == 0 && len(owner.pendingPairs) == 0 {
 		owner.completeWaiters(owner.pendingWaiters, nil)
 		owner.pendingWaiters = nil
 		return
 	}
 	currencies := slices.Sorted(maps.Keys(owner.pendingCurrencies))
+	pairs := slices.Sorted(maps.Keys(owner.pendingPairs))
 	owner.pendingCurrencies = make(map[string]struct{})
+	owner.pendingPairs = make(map[string]struct{})
 	ctx, cancel := context.WithCancel(owner.monitor.ctx)
 	owner.nextID++
 	fetch := &rateFetch{
 		id: owner.nextID, targetID: owner.targetID, target: owner.targetCurrency,
-		currencies: currencies, publish: owner.pendingPublish,
+		currencies: currencies, pairs: pairs, publish: owner.pendingPublish,
 		waiters: owner.pendingWaiters, cancel: cancel,
 	}
 	owner.pendingPublish = false
@@ -291,20 +329,20 @@ func (owner *rateOwner) startNext() {
 	owner.workers.Add(1)
 	go func() {
 		defer owner.workers.Done()
-		rates, err := owner.fetchRates(ctx, currencies, fetch.target)
+		rates, pairRates, err := owner.fetchRates(ctx, currencies, pairs, fetch.target)
 		select {
-		case owner.results <- fetchResult{id: fetch.id, targetID: fetch.targetID, rates: rates, err: err}:
+		case owner.results <- fetchResult{id: fetch.id, targetID: fetch.targetID, rates: rates, pairRates: pairRates, err: err}:
 		case <-owner.monitor.ctx.Done():
 		}
 	}()
 }
 
-func (owner *rateOwner) fetchRates(ctx context.Context, currencies []string, target string) (c.CurrencyRates, error) {
+func (owner *rateOwner) fetchRates(ctx context.Context, currencies, pairs []string, target string) (c.CurrencyRates, c.CurrencyRates, error) {
 	resolved := make(c.CurrencyRates, len(currencies))
 	toFetch := make([]string, 0, len(currencies))
 	for _, currency := range currencies {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var cached c.CurrencyRate
 		if owner.monitor.cache != nil && owner.monitor.cache.Get(currencyRateKey(currency, target), &cached) {
@@ -314,19 +352,61 @@ func (owner *rateOwner) fetchRates(ctx context.Context, currencies []string, tar
 		toFetch = append(toFetch, currency)
 	}
 	if len(toFetch) == 0 {
-		return resolved, nil
+		pairRates, err := owner.fetchPairRates(ctx, pairs)
+		return resolved, pairRates, err
 	}
 	if owner.monitor.unaryAPI == nil {
-		return nil, errors.New("Yahoo API is required")
+		return nil, nil, errors.New("Yahoo API is required")
 	}
 	rates, err := owner.monitor.unaryAPI.GetCurrencyRates(ctx, toFetch, target)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for currency, rate := range rates {
 		resolved[currency] = rate
 		if owner.monitor.cache != nil {
 			owner.monitor.cache.Set(currencyRateKey(currency, target), rate, ttlCurrencyRates)
+		}
+	}
+	pairRates, err := owner.fetchPairRates(ctx, pairs)
+	return resolved, pairRates, err
+}
+
+func (owner *rateOwner) fetchPairRates(ctx context.Context, pairs []string) (c.CurrencyRates, error) {
+	resolved := make(c.CurrencyRates, len(pairs))
+	byTarget := make(map[string][]string)
+	for _, pair := range pairs {
+		from, to, ok := c.ParseCurrencyPair(pair)
+		if !ok {
+			continue
+		}
+		var cached c.CurrencyRate
+		if owner.monitor.cache != nil && owner.monitor.cache.Get(currencyRateKey(from, to), &cached) {
+			resolved[from+to] = cached
+			continue
+		}
+		byTarget[to] = append(byTarget[to], from)
+	}
+	if len(byTarget) == 0 {
+		return resolved, nil
+	}
+	if owner.monitor.unaryAPI == nil {
+		return nil, errors.New("Yahoo API is required")
+	}
+	for target, currencies := range byTarget {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		rates, err := owner.monitor.unaryAPI.GetCurrencyRates(ctx, currencies, target)
+		if err != nil {
+			return nil, err
+		}
+		for from, rate := range rates {
+			pair := from + target
+			resolved[pair] = rate
+			if owner.monitor.cache != nil {
+				owner.monitor.cache.Set(currencyRateKey(from, target), rate, ttlCurrencyRates)
+			}
 		}
 	}
 	return resolved, nil
@@ -346,11 +426,13 @@ func (owner *rateOwner) finish(result fetchResult) {
 			}
 		} else {
 			maps.Copy(owner.currencyRateCache, result.rates)
+			maps.Copy(owner.pairRateCache, result.pairRates)
 			for currency := range result.rates {
 				owner.requestedCurrencies[currency] = struct{}{}
 			}
 			if fetch.publish {
 				rates := maps.Clone(owner.currencyRateCache)
+				maps.Copy(rates, owner.pairRateCache)
 				owner.pendingUpdate = rates
 			}
 		}

@@ -174,7 +174,7 @@ func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) 
 		}
 	}
 	if len(fx) > 0 && m.state == lifecycleRunning {
-		if err := requestFxPairRates(m.ctx, fx, m.targetCurrency, m.fxRequests); err != nil {
+		if err := requestFxPairRates(m.ctx, fx, m.targetCurrency, m.fxRequests, m.fxPairRequests); err != nil {
 			slog.Warn("Queue subscribed FX rates", "error", err)
 		}
 	}
