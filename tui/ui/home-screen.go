@@ -988,10 +988,7 @@ func (m *Model) footer() string {
 }
 
 func (m *Model) syncDashboardPrompt() {
-	prompt := "> "
-	if m.app.Dashboard != nil && m.app.Dashboard.Running() {
-		prompt = "🧭 > "
-	}
+	prompt := "🧭 > "
 	if m.commandInput.Prompt == prompt {
 		return
 	}
