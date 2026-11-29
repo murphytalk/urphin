@@ -15,7 +15,6 @@ import (
 	s "github.com/murphytalk/urphin/internal/summary"
 	"github.com/murphytalk/urphin/internal/theme"
 	u "github.com/murphytalk/urphin/internal/util"
-	"github.com/murphytalk/urphin/shared/fin"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -432,7 +431,7 @@ func TestCurrencySummaryANSIAndUTF8SafeAtEveryWidth(t *testing.T) {
 	}
 }
 
-func TestCurrencySummaryEmptyUnknownAndLegacySwitch(t *testing.T) {
+func TestCurrencySummaryEmptyAndUnknown(t *testing.T) {
 	m := currencyModel(120, false)
 	m.Update(s.SetCurrencySummariesMsg{})
 	if ansi.Strip(m.View()) != "Summary: Portfolio\n"+strings.Repeat("━", 120) {
@@ -441,18 +440,6 @@ func TestCurrencySummaryEmptyUnknownAndLegacySwitch(t *testing.T) {
 	m.Update(s.SetCurrencySummariesMsg{Summaries: []s.CurrencySummary{{}}})
 	if !strings.Contains(strings.Join(strings.Fields(ansi.Strip(m.View())), " "), "Unknown Value: 0.00") {
 		t.Fatal("unknown currency must be explicit")
-	}
-	legacy := s.SetSummaryMsg(fin.PositionSummary{Value: 100, Cost: 90, TotalChange: c.PositionChange{Amount: 10, Percent: 11}})
-	m.Update(legacy)
-	want := s.NewModel(currencyStyles(false), nil)
-	want.Update(tea.WindowSizeMsg{Width: 120})
-	want.Update(legacy)
-	if m.View() != want.View() || m.Height() != 2 {
-		t.Fatal("legacy message did not restore legacy rendering")
-	}
-	m.Update(tea.WindowSizeMsg{Width: 79})
-	if m.View() != "" || m.Height() != 0 {
-		t.Fatal("legacy minimum width changed")
 	}
 	if m.Init() != nil {
 		t.Fatal("summary should not produce background commands")

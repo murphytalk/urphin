@@ -105,7 +105,7 @@ The summary renderer alphabetizes currencies and displays a scope heading, then 
 
 Position rows expose per-share **VWAP**, **Avg Cost**, and **Qty**. Average-cost label/value are underlined. Each cost includes an up/down glyph based on quote price minus that basis, is muted at break-even, and is neutral when quote/valuation is unavailable; finite zero/negative costs remain numeric. Summary P&L color follows the amount direction, independent of percentage sign.
 
-The existing `SetSummaryMsg` and legacy two-line renderer remain supported in [internal/summary/summary.go](../internal/summary/summary.go). Sending `SetCurrencySummariesMsg` selects the native renderer; sending `SetSummaryMsg` switches back. The current home screen uses the native messages.
+The summary renderer accepts `SetCurrencySummariesMsg` with precomputed currency totals and FX rates.
 
 ## 5. Layout, widths and keys
 
