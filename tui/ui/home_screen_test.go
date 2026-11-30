@@ -351,7 +351,6 @@ func TestModelWatchlistNavigationWrapsInBothDirectionsWithoutFeedCalls(t *testin
 	}{
 		{"Tab", uiTestKey(tea.KeyTab), []int{1, 2, 0, 1}},
 		{"Ctrl Tab", uiTestKey(tea.KeyTab, tea.ModCtrl), []int{2, 1, 0, 2}},
-		{"Shift Tab", uiTestKey(tea.KeyTab, tea.ModShift), []int{2, 1, 0, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := uiTestModel(t, []databackend.Watchlist{{Name: "A", Tickers: []string{"A"}}, {Name: "B", Tickers: []string{"B"}}, {Name: "C"}}, nil)

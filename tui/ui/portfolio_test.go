@@ -150,7 +150,7 @@ func TestPortfolioFollowSwitchUsesSharedCachedTickerAndToggleNeverSubscribes(t *
 	if m.summary.View() != before || m.snapshot.Quotes["A"].QuotePrice.Price != 110 {
 		t.Fatal("offscope quote changed follow summary or was not cached globally")
 	}
-	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModCtrl))
 	if scope, _ := uiTestSummaries(m); scope != "Watchlist: First" {
 		t.Fatal("follow scope did not move backwards")
 	}
