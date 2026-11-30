@@ -68,6 +68,11 @@ type Model struct {
 	filterFocus            int
 	filterError            string
 	filterOffset           int
+	jumpInput              textinput.Model
+	jumpOpen               bool
+	jumpFocus              int
+	jumpError              string
+	jumpOffset             int
 	commandErr             error
 	commandHint            string
 	commandHistory         textinput.TextHistory
@@ -281,6 +286,9 @@ func (m *Model) applySnapshot(next portfolio.Snapshot) tea.Cmd {
 		if m.filterOpen {
 			m.closeFilter()
 		}
+		if m.jumpOpen {
+			m.closeJump()
+		}
 		m.selected = max(0, slices.IndexFunc(next.Lists, func(list databackend.Watchlist) bool {
 			return list.Name == m.app.Settings.SelectedWatchlist
 		}))
@@ -312,7 +320,7 @@ func (m *Model) applySnapshot(next portfolio.Snapshot) tea.Cmd {
 
 // Update consumes terminal events and portfolio notifications.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyPressMsg); ok && key.Keystroke() == "esc" && m.alert.HasActiveAlert() {
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.Keystroke() == "esc" && !m.jumpOpen && m.alert.HasActiveAlert() {
 		updated, cmd := m.alert.Update(msg)
 		m.alert = updated.(bubbleup.AlertModel)
 		return m, cmd
@@ -339,9 +347,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.filterOpen {
 			m.filterInput.SetWidth(max(8, min(m.width/2, 60)-16))
 		}
+		if m.jumpOpen {
+			m.jumpInput.SetWidth(max(8, m.jumpWidth()-17))
+			m.scrollJumpToFocus()
+		}
 		m.watchlist, _ = m.watchlist.Update(msg)
 		m.summary, _ = m.summary.Update(msg)
 		m.resize()
+		if m.jumpOpen {
+			return m, nil
+		}
 		if m.commandVisible() && !m.commandInput.Focused() {
 			return m, m.commandInput.Focus()
 		}
@@ -460,6 +475,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshContent()
 		return m, cmd
 	case tea.KeyPressMsg:
+		if m.jumpOpen {
+			return m.updateJump(msg)
+		}
 		if m.filterOpen {
 			return m.updateFilter(msg)
 		}
@@ -494,8 +512,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 			return m, m.changeWatchlist(1)
-		case "ctrl+tab", "shift+tab":
+		case "ctrl+tab":
 			return m, m.changeWatchlist(-1)
+		case "shift+tab":
+			if m.commandVisible() && !m.result.Active() && len(m.app.Watchlists) > 0 {
+				return m, m.openJump()
+			}
+			return m, nil
 		case "f3":
 			m.app.Settings.FollowWatchlist = !m.app.Settings.FollowWatchlist
 			m.updateSummary()
@@ -663,6 +686,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
+	if _, isKey := msg.(tea.KeyPressMsg); !isKey && m.jumpOpen {
+		var cmd tea.Cmd
+		if m.jumpFocus == 0 {
+			previous := m.jumpInput.Value()
+			m.jumpInput, cmd = m.jumpInput.Update(msg)
+			refreshPopupSuggestions(&m.jumpInput, m.watchlistNames())
+			if m.jumpInput.Value() != previous {
+				m.jumpError = ""
+			}
+		}
+		return m, tea.Batch(cmd, resultAlertCmd)
+	}
 	if _, isKey := msg.(tea.KeyPressMsg); !isKey && m.filterOpen && m.filterFocus == 0 {
 		var cmd tea.Cmd
 		m.filterInput, cmd = m.filterInput.Update(msg)
@@ -774,13 +809,7 @@ func (m *Model) openFilter() {
 	filter := m.activeFilter()
 	m.filterEnabled = filter.Enabled
 	m.filterTickers = slices.Clone(filter.Tickers)
-	m.filterInput = textinput.New()
-	styles := textinput.DefaultStyles(m.app.Styles)
-	m.filterInput.SetStyles(styles)
-	m.filterInput.SetWidth(max(8, m.width/2-16))
-	m.filterInput.ShowSuggestions = true
-	m.filterInput.AutoCase = true
-	m.filterInput.SetValidator(m.validateFilterTicker)
+	m.filterInput = newPopupInput(m.app.Styles, max(8, m.width/2-16), m.validateFilterTicker)
 	m.filterFocus, m.filterError, m.filterOpen = 0, "", true
 	m.filterInput.Focus()
 }
@@ -850,41 +879,21 @@ func (m *Model) updateFilter(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) validateFilterTicker(raw string) textinput.Validation {
-	input := strings.TrimSpace(raw)
-	if input == "" {
-		return textinput.Validation{Status: textinput.StatusNone}
-	}
-	for _, ticker := range m.visibleSymbols() {
-		if strings.EqualFold(input, ticker) || strings.HasPrefix(strings.ToUpper(ticker), strings.ToUpper(input)) {
-			return textinput.Validation{Status: textinput.StatusValid, Valid: input}
-		}
-	}
-	return textinput.Validation{Status: textinput.StatusInvalid}
+	return validatePopupChoice(raw, m.visibleSymbols())
 }
 
 func (m *Model) addFilterTicker() {
 	input := strings.TrimSpace(m.filterInput.Value())
-	var exact, match string
-	matches := 0
-	for _, ticker := range m.visibleSymbols() {
-		if strings.EqualFold(input, ticker) {
-			matches++
-			match = ticker
-			if input == ticker {
-				exact = ticker
-			}
-		}
-	}
-	if exact != "" {
-		match = exact
-	} else if matches > 1 {
+	index, ambiguous := popupChoiceIndex(input, m.visibleSymbols())
+	if ambiguous {
 		m.filterError = "Ambiguous ticker; enter exact spelling"
 		return
 	}
-	if match == "" {
+	if index < 0 {
 		m.filterError = "Ticker not in watchlist"
 		return
 	}
+	match := m.visibleSymbols()[index]
 	for i, ticker := range m.filterTickers {
 		if strings.EqualFold(ticker, match) {
 			m.filterTickers = slices.Delete(m.filterTickers, i, i+1)
@@ -899,14 +908,7 @@ func (m *Model) addFilterTicker() {
 }
 
 func (m *Model) refreshFilterSuggestions() {
-	query := strings.ToUpper(strings.TrimSpace(m.filterInput.Value()))
-	var suggestions []string
-	for _, ticker := range m.visibleSymbols() {
-		if query != "" && strings.HasPrefix(strings.ToUpper(ticker), query) {
-			suggestions = append(suggestions, ticker)
-		}
-	}
-	m.filterInput.SetSuggestions(suggestions)
+	refreshPopupSuggestions(&m.filterInput, m.visibleSymbols())
 }
 
 func (m *Model) applyFilter() tea.Cmd {
@@ -1090,14 +1092,19 @@ func (m *Model) filterView(view tea.View) tea.View {
 	content += "\n" + check + "  " + clear + "  " + apply
 	content += "\n\n" + help
 	box := m.app.Styles.Popup.Border(lipgloss.RoundedBorder()).Padding(1, 2).Width(width).Render(content)
-	base := lipgloss.NewLayer(lipgloss.Place(m.width, m.height, lipgloss.Left, lipgloss.Top, view.Content))
-	x, y := max(0, (m.width-lipgloss.Width(box))/2), max(0, (m.height-lipgloss.Height(box))/2)
+	return popupView(view, box, m.width, m.height, &m.filterInput, m.filterFocus == 0, "Ticker: ")
+}
+
+func popupView(view tea.View, box string, width, height int, input *textinput.Model, focused bool, caption string) tea.View {
+	base := lipgloss.NewLayer(lipgloss.Place(width, height, lipgloss.Left, lipgloss.Top, view.Content))
+	x, y := max(0, (width-lipgloss.Width(box))/2), max(0, (height-lipgloss.Height(box))/2)
 	overlay := lipgloss.NewLayer(box).X(x).Y(y).Z(1)
 	view.SetContent(lipgloss.NewCompositor(base, overlay).Render())
-	if m.filterFocus == 0 && !m.filterInput.VirtualCursor() {
-		view.Cursor = m.filterInput.Cursor()
+	view.Cursor = nil
+	if focused && !input.VirtualCursor() {
+		view.Cursor = input.Cursor()
 		if view.Cursor != nil {
-			view.Cursor.Position.X += x + 3 + ansi.StringWidth("Ticker: ")
+			view.Cursor.Position.X += x + 3 + ansi.StringWidth(caption)
 			view.Cursor.Position.Y += y + 2
 		}
 	}
@@ -1169,6 +1176,9 @@ func (m *Model) View() tea.View {
 		lines[len(lines)-1] = footer
 		view.SetContent(strings.Join(lines, "\n"))
 		view.SetContent(m.renderAlert(view.Content))
+		if m.jumpOpen {
+			return m.jumpView(view)
+		}
 		m.setCommandCursor(&view)
 		return view
 	}
@@ -1209,6 +1219,9 @@ func (m *Model) View() tea.View {
 	if m.filterOpen {
 		return m.filterView(view)
 	}
+	if m.jumpOpen {
+		return m.jumpView(view)
+	}
 	m.setCommandCursor(&view)
 	return view
 }
@@ -1241,7 +1254,7 @@ func (m *Model) footer() string {
 		summaryMode = "F3 Summary: Portfolio"
 	}
 	parts := []string{
-		"F10/^C/^D Exit", "Tab Nxt", "^Tab/⇧Tab Prv", "F2 Sort: " + m.app.Settings.Sort,
+		"F10/^C/^D Exit", "Tab Nxt", "^Tab Prv", "⇧Tab Jump", "F2 Sort: " + m.app.Settings.Sort,
 		summaryMode,
 	}
 	if !m.result.Active() && len(m.app.Watchlists) > 0 {

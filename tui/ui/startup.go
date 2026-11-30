@@ -171,7 +171,7 @@ func (m *startupModel) View() tea.View {
 	}
 	rows := make([]string, height)
 	label := fmt.Sprintf("%s Initializing...", m.spin.View())
-	footer := "F10/^C/^D Exit · Tab Nxt · ^Tab/⇧Tab Prv"
+	footer := "F10/^C/^D Exit · Tab Nxt · ^Tab Prv"
 	rows[height-1] = ansi.Truncate(footer, width, "")
 	center := max(2, (height-1)/2)
 	rows[center] = strings.Repeat(" ", max(0, (width-ansi.StringWidth(label))/2)) + label
