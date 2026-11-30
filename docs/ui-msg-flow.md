@@ -124,7 +124,8 @@ The footer keeps exit help on the left and a syntax-only command input on the ri
 | Key | Action |
 |---|---|
 | Tab | Accept best history match when available; otherwise next watchlist. |
-| Ctrl+Tab / Shift+Tab | Previous watchlist; Shift+Tab is the fallback if the terminal does not forward Ctrl+Tab distinctly. |
+| Ctrl+Tab | Previous watchlist. |
+| Shift+Tab | Open quick jump from the visible watchlist. |
 | F2 | Cycle ticker → value → change → user sort (`alpha` aliases ticker). |
 | F3 | Toggle whole-portfolio / follow-watchlist summary scope. |
 | F10 / Ctrl+C | Cancel session waits and quit. |
@@ -135,6 +136,8 @@ The footer keeps exit help on the left and a syntax-only command input on the ri
 | Left / Right, editing shortcuts, printable text | Edit syntax-check input. |
 | Enter | Save nonempty input to history, then dispatch syntax-valid input. Keep input visible and show returned errors. |
 | Escape | Clear input and diagnostic. |
+
+The quick-jump popup uses the ticker filter's themed input and button styles. Type a watchlist name for case-insensitive validation and prefix suggestions. Tab first completes a suggestion, then advances focus through the watchlist buttons in their existing order; Shift+Tab moves focus backward. Up/Down or Ctrl+P/Ctrl+N cycle input suggestions. Enter, Ctrl+J, or Ctrl+Enter selects the exact name in the input or the focused button and closes the popup. Invalid or ambiguous input stays open with an error. Every watchlist remains available while typing. Page Up/Page Down scroll the buttons; keyboard focus also scrolls into view. Escape cancels, and both selection and cancellation preserve the footer command. The popup follows terminal resizes and closes when watchlist membership changes.
 
 Sort and scope changes are session-local; they do not persist settings. Rendering settings (`ShowSummary`, `ShowPositions`, exchange/fundamental extras, separators, styles) are honored. FX rates arrive through `QuoteBatchMsg` and refresh base values in the summary; pair symbols do not render as watchlist rows.
 
