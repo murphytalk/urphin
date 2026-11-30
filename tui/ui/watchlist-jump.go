@@ -23,6 +23,8 @@ func (m *Model) openJump() tea.Cmd {
 	m.jumpInput = newPopupInput(m.app.Styles, max(8, m.jumpWidth()-17), func(raw string) textinput.Validation {
 		return validatePopupChoice(raw, m.watchlistNames())
 	})
+	m.jumpInput.FuzzyMatching = true
+	refreshPopupSuggestions(&m.jumpInput, m.watchlistNames())
 	m.jumpOpen, m.jumpFocus, m.jumpOffset, m.jumpError = true, 0, 0, ""
 	m.commandInput.Blur()
 	return m.jumpInput.Focus()

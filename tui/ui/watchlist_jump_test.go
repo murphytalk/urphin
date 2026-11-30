@@ -70,6 +70,35 @@ func TestQuickJumpCompletesAndSelectsWithoutChangingFooterOrFeed(t *testing.T) {
 	}
 }
 
+func TestQuickJumpFuzzyCompletion(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "Main"}, {Name: "Long Term"}, {Name: "Last"}}, nil)
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+	uiTestUpdate(t, m, tea.PasteMsg{Content: "lt"})
+	if m.jumpInput.CurrentSuggestion() != "Last" || m.jumpInput.Value() == "Last" {
+		t.Fatalf("fuzzy query did not recommend the best candidate: %q, %q", m.jumpInput.Value(), m.jumpInput.CurrentSuggestion())
+	}
+	uiTestUpdate(t, m, uiTestKey(tea.KeyEnter))
+	if !m.jumpOpen || m.selected != 0 {
+		t.Fatal("a fuzzy query must be completed before selecting a watchlist")
+	}
+	uiTestUpdate(t, m, uiTestKey(tea.KeyDown))
+	if m.jumpInput.CurrentSuggestion() != "Long Term" {
+		t.Fatalf("could not cycle fuzzy candidates: %q", m.jumpInput.CurrentSuggestion())
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "→ Long Term") {
+		t.Fatalf("popup does not show the fuzzy candidate: %q", view)
+	}
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+	if m.jumpFocus != 0 || m.jumpInput.Value() != "Long Term" || m.jumpInput.ValidationStatus() != textinput.StatusValid {
+		t.Fatalf("Tab did not complete the fuzzy query: %q", m.jumpInput.Value())
+	}
+	uiTestUpdate(t, m, uiTestKey(tea.KeyEnter))
+	if m.jumpOpen || m.selected != 1 {
+		t.Fatal("Enter did not select the completed fuzzy candidate")
+	}
+}
+
 func TestQuickJumpFocusButtonsCancelAndActivationKeys(t *testing.T) {
 	for _, key := range []tea.KeyPressMsg{uiTestKey(tea.KeyEnter), uiTestKey('j', tea.ModCtrl), uiTestKey(tea.KeyEnter, tea.ModCtrl)} {
 		t.Run(key.Keystroke(), func(t *testing.T) {

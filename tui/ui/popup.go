@@ -31,6 +31,10 @@ func validatePopupChoice(raw string, choices []string) textinput.Validation {
 }
 
 func refreshPopupSuggestions(input *textinput.Model, choices []string) {
+	if input.FuzzyMatching {
+		input.SetSuggestions(choices)
+		return
+	}
 	query := strings.ToUpper(strings.TrimSpace(input.Value()))
 	var suggestions []string
 	for _, choice := range choices {
