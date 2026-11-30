@@ -349,7 +349,7 @@ func TestModelWatchlistNavigationWrapsInBothDirectionsWithoutFeedCalls(t *testin
 		key  tea.KeyPressMsg
 		want []int
 	}{
-		{"Tab", uiTestKey(tea.KeyTab), []int{1, 2, 0, 1}},
+		{"Shift Tab", uiTestKey(tea.KeyTab, tea.ModShift), []int{1, 2, 0, 1}},
 		{"Ctrl Tab", uiTestKey(tea.KeyTab, tea.ModCtrl), []int{2, 1, 0, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -480,7 +480,7 @@ func TestModelActualViewportScrollingAndNavigationReset(t *testing.T) {
 			if m.viewport.YOffset() <= 0 || m.viewport.View() == before {
 				t.Fatal("navigation did not scroll the actual rendered watchlist")
 			}
-			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+			uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
 			if !m.viewport.AtTop() || m.viewport.View() != before {
 				t.Fatal("watchlist switching must reset viewport to the top")
 			}
@@ -802,7 +802,7 @@ func TestModelQuoteEventsLatestWinsRejectUnknownAndRetainOffscreenCache(t *testi
 	if m.watchlist.View() != beforeRow || m.summary.View() == beforeSummary || len(m.snapshot.Quotes) != 2 || m.snapshot.Quotes["B"].QuotePrice.Price != 21 {
 		t.Fatal("offscreen/unknown quotes modified visible rows or failed to update whole-portfolio/latest cache")
 	}
-	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
 	if !strings.Contains(ansi.Strip(m.watchlist.View()), "21.00") {
 		t.Fatal("navigation did not use the latest cached offscreen quote")
 	}

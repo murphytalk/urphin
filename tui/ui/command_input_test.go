@@ -309,7 +309,7 @@ func TestCommandFooterDropsWholeHelpItemsToFitInput(t *testing.T) {
 	m := uiTestModel(t, nil, nil)
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
 	footer := ansi.Strip(m.footer())
-	if !strings.HasPrefix(footer, "F10/^C/^D Exit · Tab Nxt") {
+	if !strings.HasPrefix(footer, "F10/^C/^D Exit · Tab Jump") {
 		t.Fatalf("footer did not preserve whole ordered help items: %q", footer)
 	}
 	if strings.Contains(footer, "^Tab") || strings.Contains(footer, "F2") || strings.Contains(footer, "F3") || strings.Contains(footer, "^Home") {
@@ -331,9 +331,9 @@ func TestCommandInputKeepsGlobalShortcutsAndEnterPreservesInput(t *testing.T) {
 	if m.app.Settings.Sort == "user" {
 		t.Fatal("F2 did not sort while input was populated")
 	}
-	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
 	if m.selected != 1 || m.commandInput.Value() != "TX aapl" {
-		t.Fatal("Tab did not navigate while preserving command")
+		t.Fatal("Shift+Tab did not navigate while preserving command")
 	}
 }
 
@@ -647,7 +647,7 @@ func TestCommandEditingKeysAndPasteStayWithInput(t *testing.T) {
 }
 
 func TestCommandHistoryBestSuggestionAndTabAcceptance(t *testing.T) {
-	m := uiTestModel(t, nil, nil)
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "Main"}, {Name: "Other"}}, nil)
 	history := textinput.NewFileHistory(filepath.Join(t.TempDir(), "history"), nil)
 	history.Add("TX AAPL")
 	history.Add("TX AMZN")
@@ -661,9 +661,16 @@ func TestCommandHistoryBestSuggestionAndTabAcceptance(t *testing.T) {
 	if !strings.Contains(ansi.Strip(m.commandInput.View()), "PL") {
 		t.Fatal("best candidate suffix is not shown")
 	}
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+	if m.selected != 1 || m.jumpOpen || m.commandInput.Value() != "TX AA" {
+		t.Fatal("Shift+Tab must select next watchlist without accepting command suggestion")
+	}
 	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 	if got := m.commandInput.Value(); got != "TX AAPL" {
 		t.Fatalf("Tab completion = %q", got)
+	}
+	if m.jumpOpen || m.selected != 1 {
+		t.Fatal("Tab completion must take priority over quick jump")
 	}
 	if m.commandHint != "TX [<broker> [<ticker>] | <ccy> | <ticker>]" {
 		t.Fatalf("Tab did not refresh valid command hint: %q", m.commandHint)

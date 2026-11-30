@@ -139,7 +139,7 @@ func TestPortfolioFollowSwitchUsesSharedCachedTickerAndToggleNeverSubscribes(t *
 	feed := newSessionTestFeed(t)
 	m.startPortfolio(feed)
 	uiTestUpdate(t, m, QuoteBatchMsg{uiTestQuote("A", "USD", 100, 90), uiTestQuote("B", "EUR", 20, 19), uiTestQuote("C", "USD", 30, 29)})
-	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
 	if scope, _ := uiTestSummaries(m); !m.app.Settings.FollowWatchlist || scope != "Watchlist: Second" {
 		t.Fatal("default follow scope did not move with navigation")
 	}
