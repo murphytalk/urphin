@@ -26,9 +26,9 @@ func TestQuickJumpCompletesAndSelectsWithoutChangingFooterOrFeed(t *testing.T) {
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
 	m.commandInput.SetValue("partial command")
 	m.app.Settings.WatchlistFilters = map[string]c.WatchlistFilter{"Long Term": {Enabled: true, Tickers: []string{"B"}}}
-	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 	if !m.jumpOpen || m.selected != 0 || !m.jumpInput.Focused() || m.commandInput.Focused() {
-		t.Fatal("Shift+Tab must open the popup with input focus without switching")
+		t.Fatal("Tab must open the popup with input focus without switching")
 	}
 	uiTestUpdate(t, m, tea.PasteMsg{Content: "lo"})
 	if m.jumpInput.ValidationStatus() != textinput.StatusValid || m.jumpInput.CurrentSuggestion() != "Long Term" {
@@ -76,7 +76,7 @@ func TestQuickJumpFocusButtonsCancelAndActivationKeys(t *testing.T) {
 			m := uiTestModel(t, []databackend.Watchlist{{Name: "Main"}, {Name: "Long Term"}, {Name: "日本株"}}, nil)
 			uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
 			m.commandInput.SetValue("pending")
-			uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 			uiTestUpdate(t, m, tea.PasteMsg{Content: "lo"})
 			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
@@ -96,7 +96,7 @@ func TestQuickJumpFocusButtonsCancelAndActivationKeys(t *testing.T) {
 			if m.jumpOpen || m.selected != 2 || m.commandInput.Value() != "pending" {
 				t.Fatal("activation must select focused button regardless of input and preserve footer")
 			}
-			uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 			uiTestUpdate(t, m, uiTestKey(tea.KeyEscape))
 			if m.jumpOpen || m.selected != 2 || m.commandInput.Value() != "pending" || !m.commandInput.Focused() {
@@ -119,7 +119,7 @@ func TestQuickJumpRejectsInvalidAndAmbiguousNames(t *testing.T) {
 		{"Ma", textinput.StatusValid, "exact watchlist name"},
 		{"MAIN", textinput.StatusValid, "Ambiguous"},
 	} {
-		uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+		uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 		m.jumpInput.SetValue(tc.input)
 		if m.jumpInput.ValidationStatus() != tc.status {
 			t.Fatalf("validation for %q = %v, want %v", tc.input, m.jumpInput.ValidationStatus(), tc.status)
@@ -134,7 +134,7 @@ func TestQuickJumpRejectsInvalidAndAmbiguousNames(t *testing.T) {
 		input    string
 		selected int
 	}{{"main", 2}, {" 日本株 ", 3}} {
-		uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+		uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 		m.jumpInput.SetValue(tc.input)
 		uiTestUpdate(t, m, uiTestKey('j', tea.ModCtrl))
 		if m.jumpOpen || m.selected != tc.selected {
@@ -164,7 +164,7 @@ func TestQuickJumpScopeRefreshAndQuit(t *testing.T) {
 			if tc.result {
 				m.result.Update(cmdview.SetResultMsg{Header: "Result", Content: "result"})
 			}
-			uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 			if m.jumpOpen {
 				t.Fatal("quick jump opened outside visible watchlist")
 			}
@@ -172,7 +172,7 @@ func TestQuickJumpScopeRefreshAndQuit(t *testing.T) {
 	}
 	m := uiTestModel(t, []databackend.Watchlist{{Name: "Only"}}, nil)
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
-	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 	if !m.jumpOpen {
 		t.Fatal("single watchlist must still open quick jump")
 	}
@@ -183,7 +183,7 @@ func TestQuickJumpScopeRefreshAndQuit(t *testing.T) {
 		t.Fatal("membership refresh retained stale popup")
 	}
 	for _, key := range []tea.KeyPressMsg{uiTestKey(tea.KeyF10), uiTestKey('c', tea.ModCtrl), uiTestKey('d', tea.ModCtrl)} {
-		uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+		uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 		cmd := uiTestUpdate(t, m, key)
 		if cmd == nil {
 			t.Fatal("popup swallowed quit key")
@@ -203,7 +203,7 @@ func TestQuickJumpLayoutScrollingResizeAndCursor(t *testing.T) {
 	m := uiTestModel(t, lists, nil)
 	m.app.Styles = theme.BuildStyles(theme.Default(), "")
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
-	uiTestUpdate(t, m, uiTestKey(tea.KeyTab, tea.ModShift))
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 	m.jumpInput.SetVirtualCursor(false)
 	view := m.View()
 	if view.Cursor == nil {

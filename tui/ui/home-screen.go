@@ -511,14 +511,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, cmd
 			}
-			return m, m.changeWatchlist(1)
-		case "ctrl+tab":
-			return m, m.changeWatchlist(-1)
-		case "shift+tab":
 			if m.commandVisible() && !m.result.Active() && len(m.app.Watchlists) > 0 {
 				return m, m.openJump()
 			}
 			return m, nil
+		case "shift+tab":
+			return m, m.changeWatchlist(1)
+		case "ctrl+tab":
+			return m, m.changeWatchlist(-1)
 		case "f3":
 			m.app.Settings.FollowWatchlist = !m.app.Settings.FollowWatchlist
 			m.updateSummary()
@@ -1254,7 +1254,7 @@ func (m *Model) footer() string {
 		summaryMode = "F3 Summary: Portfolio"
 	}
 	parts := []string{
-		"F10/^C/^D Exit", "Tab Nxt", "^Tab Prv", "⇧Tab Jump", "F2 Sort: " + m.app.Settings.Sort,
+		"F10/^C/^D Exit", "Tab Jump", "^Tab Prv", "⇧Tab Nxt", "F2 Sort: " + m.app.Settings.Sort,
 		summaryMode,
 	}
 	if !m.result.Active() && len(m.app.Watchlists) > 0 {
