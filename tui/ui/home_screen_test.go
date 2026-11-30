@@ -821,19 +821,18 @@ func TestModelForwardsRowFramesAndRefreshesViewportWithoutPortfolioMutation(t *t
 	rows := reflect.ValueOf(m.watchlist).Elem().FieldByName("rows")
 	id := int(rows.Index(0).Elem().FieldByName("id").Int())
 	quote, summary := m.snapshot.Quotes["A"], m.summary.View()
-	for frame := 1; frame <= 4; frame++ {
-		if cmd := uiTestUpdate(t, m, row.FrameMsg(id)); cmd == nil || rows.Index(0).Elem().FieldByName("frame").Int() != int64(frame) {
-			t.Fatalf("row frame %d was not forwarded", frame)
-		}
-		if m.viewport.GetContent() != strings.TrimSuffix(m.watchlist.View(), "\n") || m.snapshot.Quotes["A"] != quote || m.summary.View() != summary {
-			t.Fatal("frame did not refresh the renderer or mutated portfolio data")
-		}
+	generation := rows.Index(0).Elem().FieldByName("flashGeneration").Uint()
+	if rows.Index(0).Elem().FieldByName("priceChangeDirection").Int() != 1 {
+		t.Fatal("price update must start an upward flash")
 	}
-	if cmd := uiTestUpdate(t, m, row.FrameMsg(id)); cmd != nil {
-		t.Fatal("completed animation rescheduled frames")
+	if cmd := uiTestUpdate(t, m, row.FrameMsg{ID: id, Generation: generation}); cmd != nil || rows.Index(0).Elem().FieldByName("priceChangeDirection").Int() != 0 {
+		t.Fatal("row flash expiry was not forwarded")
 	}
-	if cmd := uiTestUpdate(t, m, row.FrameMsg(id+1)); cmd != nil {
-		t.Fatal("unrelated frame scheduled work")
+	if m.viewport.GetContent() != strings.TrimSuffix(m.watchlist.View(), "\n") || m.snapshot.Quotes["A"] != quote || m.summary.View() != summary {
+		t.Fatal("expiry did not refresh the renderer or mutated portfolio data")
+	}
+	if cmd := uiTestUpdate(t, m, row.FrameMsg{ID: id + 1, Generation: generation}); cmd != nil {
+		t.Fatal("unrelated timer scheduled work")
 	}
 }
 

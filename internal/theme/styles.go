@@ -222,21 +222,18 @@ func formatChange(s Styles, amount, percent float64, text string, percentAvailab
 	return textPrice(math.Abs(percent)*direction, glyph+text)
 }
 
-func (s Styles) Flash(direction, frame int) lipgloss.Style {
+func (s Styles) Flash(direction int) lipgloss.Style {
 	if s.noColor {
 		return lipgloss.NewStyle()
 	}
-	if frame == 3 || direction == 0 {
+	if direction == 0 {
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(s.textColor.lipglossValue()))
 	}
 	role := s.Gain
 	if direction < 0 {
 		role = s.Loss
 	}
-	if frame < 2 {
-		return role.Bold(true)
-	}
-	return role
+	return lipgloss.NewStyle().Background(role.GetForeground()).Foreground(lipgloss.Color("#000000")).Bold(true)
 }
 
 func (s Styles) CursorColor() color.Color { return s.cursorColor }
