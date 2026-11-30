@@ -22,6 +22,7 @@ func registerAll(r *Registry) {
 func registerPublic(r *Registry) {
 	r.Register(&DashboardCmd{})
 	r.Register(&TxCmd{})
+	r.Register(&PosCmd{})
 	r.Register(&DtxCmd{})
 	r.Register(&MtxCmd{})
 	r.Register(&FxtxCmd{})
