@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/x/ansi"
 	rw "github.com/mattn/go-runewidth"
 	"github.com/murphytalk/urphin/internal/theme"
 	"github.com/murphytalk/urphin/tui/ui/runeutil"
@@ -186,6 +187,10 @@ type Model struct {
 
 	// Should the input suggest to complete
 	ShowSuggestions bool
+
+	// FuzzyMatching matches suggestions as case-insensitive subsequences,
+	// ranking those with fewer skipped characters first. It is off by default.
+	FuzzyMatching bool
 
 	// AutoCase rewrites typed characters that match a suggestion, or the
 	// validator's valid text, ignoring case to the case of that text.
@@ -639,11 +644,16 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	keyMsg, ok := msg.(tea.KeyPressMsg)
 	if ok && key.Matches(keyMsg, m.KeyMap.AcceptSuggestion) {
 		if m.canAcceptSuggestion() {
-			m.value = append(m.value, m.matchedSuggestions[m.currentSuggestionIndex][len(m.value):]...)
-			if m.AutoCase {
-				autoCase(m.value, m.matchedSuggestions[m.currentSuggestionIndex])
+			suggestion := m.matchedSuggestions[m.currentSuggestionIndex]
+			if m.FuzzyMatching {
+				m.SetValue(string(suggestion))
+			} else {
+				m.value = append(m.value, suggestion[len(m.value):]...)
+				if m.AutoCase {
+					autoCase(m.value, suggestion)
+				}
+				m.refreshValidation(m.value)
 			}
-			m.refreshValidation(m.value)
 			m.CursorEnd()
 		}
 	}
@@ -767,10 +777,10 @@ func (m Model) View() string {
 		v += m.completionView(0)                                      // suggested completion
 	} else {
 		if m.focus && m.canAcceptSuggestion() {
-			suggestion := m.matchedSuggestions[m.currentSuggestionIndex]
-			if len(value) < len(suggestion) {
+			completion := m.completionRunes()
+			if len(completion) > 0 {
 				m.virtualCursor.TextStyle = styles.Suggestion
-				m.virtualCursor.SetChar(m.echoTransform(string(suggestion[pos])))
+				m.virtualCursor.SetChar(m.echoTransform(string(completion[0])))
 				v += m.virtualCursor.View()
 				v += m.completionView(1)
 			} else {
@@ -788,6 +798,9 @@ func (m Model) View() string {
 	valWidth := uniseg.StringWidth(string(value))
 	if m.Width() > 0 && valWidth <= m.Width() {
 		padding := max(0, m.Width()-valWidth)
+		if m.FuzzyMatching && (m.focus || pos < len(value)) {
+			padding = max(0, padding-uniseg.StringWidth(string(m.completionRunes())))
+		}
 		if valWidth+padding <= m.Width() && pos < len(value) {
 			padding++
 		}
@@ -865,17 +878,30 @@ func clamp(v, low, high int) int {
 }
 
 func (m Model) completionView(offset int) string {
-	if !m.canAcceptSuggestion() {
-		return ""
-	}
-	value := m.value
-	suggestion := m.matchedSuggestions[m.currentSuggestionIndex]
-	if len(value) < len(suggestion) {
+	completion := m.completionRunes()
+	if len(completion) > offset {
 		// TODO: Clip completion preview to remaining field width to keep parent layouts stable.
-		return m.activeStyle().Suggestion.Inline(true).
-			Render(string(suggestion[len(value)+offset:]))
+		return m.activeStyle().Suggestion.Inline(true).Render(string(completion[offset:]))
 	}
 	return ""
+}
+
+func (m Model) completionRunes() []rune {
+	if !m.canAcceptSuggestion() {
+		return nil
+	}
+	suggestion := m.matchedSuggestions[m.currentSuggestionIndex]
+	var completion []rune
+	if m.FuzzyMatching && !strings.HasPrefix(strings.ToLower(string(suggestion)), strings.ToLower(string(m.value))) {
+		completion = []rune(" → " + string(suggestion))
+	} else if len(m.value) < len(suggestion) {
+		completion = suggestion[len(m.value):]
+	}
+	if m.FuzzyMatching && m.Width() > 0 {
+		remaining := max(0, m.Width()-uniseg.StringWidth(string(m.value[m.offset:m.offsetRight])))
+		completion = []rune(ansi.Truncate(string(completion), remaining, ""))
+	}
+	return completion
 }
 
 func (m *Model) getSuggestions(sugs [][]rune) []string {
@@ -924,6 +950,7 @@ func (m *Model) updateSuggestions() {
 
 	if len(m.value) <= 0 || len(m.suggestions) <= 0 {
 		m.matchedSuggestions = [][]rune{}
+		m.currentSuggestionIndex = 0
 		return
 	}
 
@@ -931,11 +958,18 @@ func (m *Model) updateSuggestions() {
 	for _, s := range m.suggestions {
 		suggestion := string(s)
 
-		if strings.HasPrefix(strings.ToLower(suggestion), strings.ToLower(string(m.value))) {
-			matches = append(matches, []rune(suggestion))
+		if (!m.FuzzyMatching && strings.HasPrefix(strings.ToLower(suggestion), strings.ToLower(string(m.value)))) ||
+			(m.FuzzyMatching && fuzzyScore(m.value, s) >= 0) {
+			matches = append(matches, s)
 		}
 	}
-	if !reflect.DeepEqual(matches, m.matchedSuggestions) {
+	if m.FuzzyMatching {
+		slices.SortStableFunc(matches, func(a, b []rune) int {
+			return fuzzyScore(m.value, a) - fuzzyScore(m.value, b)
+		})
+	}
+	if !reflect.DeepEqual(matches, m.matchedSuggestions) ||
+		m.currentSuggestionIndex < 0 || m.currentSuggestionIndex >= len(matches) {
 		m.currentSuggestionIndex = 0
 	}
 
@@ -946,6 +980,20 @@ func (m *Model) updateSuggestions() {
 		// The text changed, so the cached validation results are stale.
 		m.Err = m.validate(m.value)
 	}
+}
+
+// fuzzyScore counts skipped runes before the final match, or returns -1.
+func fuzzyScore(query, candidate []rune) int {
+	matched := 0
+	for i, r := range candidate {
+		if strings.EqualFold(string(query[matched]), string(r)) {
+			matched++
+			if matched == len(query) {
+				return i + 1 - matched
+			}
+		}
+	}
+	return -1
 }
 
 // nextSuggestion selects the next suggestion.
