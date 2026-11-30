@@ -146,7 +146,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 		return m, nil
 
 	case row.FrameMsg:
-		// Row timers emit frames through the home event loop; row renderers consume their IDs.
+		// Row timers expire flashes through the home event loop.
 
 		var cmd tea.Cmd
 		cmds := make([]tea.Cmd, 0)

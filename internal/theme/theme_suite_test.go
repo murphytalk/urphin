@@ -313,24 +313,22 @@ palette:
 		})
 		Expect(theme.BuildStyles(theme.Default(), "").TextColor).NotTo(BeAssignableToTypeOf(lipgloss.NoColor{}))
 	})
-	It("uses only foreground and bold for the four price flash frames", func() {
+	It("uses directional backgrounds with black text for price flashes", func() {
 		GinkgoT().Setenv("NO_COLOR", "")
-		styles := theme.BuildStyles(theme.Default(), "")
-		for _, direction := range []int{1, -1} {
-			wantColor := styles.Gain.GetForeground()
-			if direction < 0 {
-				wantColor = styles.Loss.GetForeground()
-			}
-			for frame := 0; frame <= 3; frame++ {
-				flash := styles.Flash(direction, frame)
-				want := wantColor
-				if frame == 3 {
-					want = styles.TextColor
+		for _, priceColors := range []string{"green-up", "red-up"} {
+			styles := theme.BuildMarketStyles(theme.BuildStyles(theme.Default(), priceColors), marketmove.Default(), true, true)
+			for _, direction := range []int{1, -1} {
+				wantColor := styles.Gain.GetForeground()
+				if direction < 0 {
+					wantColor = styles.Loss.GetForeground()
 				}
-				Expect(flash.GetForeground()).To(Equal(want))
-				Expect(flash.GetBold()).To(Equal(frame < 2))
-				Expect(flash.GetBackground()).To(BeAssignableToTypeOf(lipgloss.NoColor{}))
+				flash := styles.Flash(direction)
+				Expect(flash.GetBackground()).To(Equal(wantColor))
+				Expect(flash.GetForeground()).To(Equal(lipgloss.Color("#000000")))
+				Expect(flash.GetBold()).To(BeTrue())
 			}
+			Expect(styles.Flash(0).GetBackground()).To(BeAssignableToTypeOf(lipgloss.NoColor{}))
+			Expect(styles.Flash(0).GetForeground()).To(Equal(styles.TextColor))
 		}
 	})
 	It("removes all theme colors when NO_COLOR is nonempty", func() {
@@ -345,6 +343,10 @@ palette:
 			}
 			for _, style := range styles.Series {
 				Expect(style.GetForeground()).To(BeAssignableToTypeOf(lipgloss.NoColor{}))
+			}
+			for _, direction := range []int{0, 1, -1} {
+				Expect(styles.Flash(direction).GetBackground()).To(BeAssignableToTypeOf(lipgloss.NoColor{}))
+				Expect(styles.Flash(direction).GetForeground()).To(BeAssignableToTypeOf(lipgloss.NoColor{}))
 			}
 			Expect(styles.CursorColor()).To(BeNil())
 		}

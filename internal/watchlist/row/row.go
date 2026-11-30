@@ -65,7 +65,10 @@ type Config struct {
 
 type UpdateAssetMsg *c.Asset
 
-type FrameMsg int
+type FrameMsg struct {
+	ID         int
+	Generation uint64
+}
 
 // Model for watchlist row
 type Model struct {
@@ -73,10 +76,8 @@ type Model struct {
 	width                int
 	config               Config
 	cellWidths           CellWidthsContainer
-	frame                int
+	flashGeneration      uint64
 	priceStyle           lipgloss.Style
-	priceChangeSegment   string
-	priceNoChangeSegment string
 	priceChangeDirection int
 }
 
@@ -92,12 +93,10 @@ func New(config Config) *Model {
 	}
 
 	return &Model{
-		id:                   id,
-		width:                80,
-		config:               config,
-		priceStyle:           config.Styles.Flash(0, 3),
-		priceNoChangeSegment: u.ConvertFloatToString(config.Asset.QuotePrice.Price, config.Asset.Meta.IsVariablePrecision),
-		priceChangeSegment:   "",
+		id:         id,
+		width:      80,
+		config:     config,
+		priceStyle: config.Styles.Flash(0),
 	}
 }
 
@@ -109,7 +108,7 @@ func (m *Model) Init() tea.Cmd {
 func (m *Model) SetBadges(badges []Badge) { m.config.Badges = badges }
 func (m *Model) SetStyles(styles theme.Styles) {
 	m.config.Styles = styles
-	m.priceStyle = styles.Flash(m.priceChangeDirection, m.frame)
+	m.priceStyle = styles.Flash(m.priceChangeDirection)
 }
 
 func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
@@ -123,7 +122,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 
 	case UpdateAssetMsg:
 
-		// Watchlist renderer supplies state; unchanged prices retain pending animation frames.
+		// Valuation-only updates preserve the pending flash timer.
 		if m.config.Asset.Symbol == msg.Symbol && !m.config.Asset.QuoteUnavailable && !msg.QuoteUnavailable && m.config.Asset.QuotePrice.Price == msg.QuotePrice.Price {
 			m.config.Asset = msg
 			return m, nil
@@ -132,66 +131,36 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 		// Watchlist owner -> row renderer: animate only changes between known quotes.
 		if !m.config.Asset.QuoteUnavailable && !msg.QuoteUnavailable &&
 			m.config.Asset.Symbol == msg.Symbol && m.config.Asset.QuotePrice.Price != msg.QuotePrice.Price {
-			// Reset color and frame on number change
-			m.priceStyle = m.config.Styles.Flash(m.priceChangeDirection, 3)
-			m.frame = 0
-
-			oldPrice := u.ConvertFloatToString(m.config.Asset.QuotePrice.Price, m.config.Asset.Meta.IsVariablePrecision)
-			newPrice := u.ConvertFloatToString(msg.QuotePrice.Price, msg.Meta.IsVariablePrecision)
-
 			if msg.QuotePrice.Price > m.config.Asset.QuotePrice.Price {
 				m.priceChangeDirection = 1
 			} else if msg.QuotePrice.Price < m.config.Asset.QuotePrice.Price {
 				m.priceChangeDirection = -1
 			}
 
-			// Find the last position where prices differ by iterating from right to left
-			if len(oldPrice) == len(newPrice) {
-				i := len(newPrice) - 1
-				highestIndex := i
-				for i >= 0 {
-					if newPrice[i] != oldPrice[i] {
-						highestIndex = i
-					}
-					i--
-				}
-
-				// Split the price into unchanged and changed segments
-				m.priceNoChangeSegment = newPrice[:highestIndex]
-				m.priceChangeSegment = newPrice[highestIndex:]
-			} else {
-				m.priceNoChangeSegment = ""
-				m.priceChangeSegment = newPrice
-			}
-
+			m.priceStyle = m.config.Styles.Flash(m.priceChangeDirection)
+			m.flashGeneration++
 			m.config.Asset = msg
 
-			return m, frameCmd(m.id)
+			return m, frameCmd(m.id, m.flashGeneration)
 
 		}
 
-		// If symbol has changed or price has not changed then just update the asset
+		// Missing quotes or a different symbol cancel the flash.
 		m.config.Asset = msg
-		m.priceNoChangeSegment = u.ConvertFloatToString(msg.QuotePrice.Price, msg.Meta.IsVariablePrecision)
-		m.priceChangeSegment = ""
 		m.priceChangeDirection = 0
-		m.frame = 0
-		m.priceStyle = m.config.Styles.Flash(0, 3)
+		m.flashGeneration++
+		m.priceStyle = m.config.Styles.Flash(0)
 
 		return m, nil
 
 	case FrameMsg:
 
-		if m.id != int(msg) {
+		if m.id != msg.ID || m.flashGeneration != msg.Generation {
 			return m, nil
 		}
 
-		if m.frame < 4 && m.priceChangeDirection != 0 {
-			m.priceStyle = m.config.Styles.Flash(m.priceChangeDirection, m.frame)
-			m.frame++
-
-			return m, frameCmd(m.id)
-		}
+		m.priceChangeDirection = 0
+		m.priceStyle = m.config.Styles.Flash(0)
 
 		return m, nil
 	}
@@ -225,7 +194,7 @@ func (m *Model) buildCells() []grid.Cell {
 		return []grid.Cell{
 			{Text: textName(m.config.Asset, m.config.Styles, m.config.Badges...)},
 			{Text: textMarketState(m.config.Asset, m.config.Styles), Width: WidthMarketState, Align: grid.Right},
-			{Text: textQuote(m.config.Asset, m.config.Styles, m.priceStyle, m.priceNoChangeSegment, m.priceChangeSegment), Width: m.cellWidths.WidthQuote, Align: grid.Right},
+			{Text: textQuote(m.config.Asset, m.config.Styles, m.priceStyle), Width: m.cellWidths.WidthQuote, Align: grid.Right},
 		}
 
 	}
@@ -237,7 +206,7 @@ func (m *Model) buildCells() []grid.Cell {
 	}
 
 	cells := []grid.Cell{
-		{Text: textQuote(m.config.Asset, m.config.Styles, m.priceStyle, m.priceNoChangeSegment, m.priceChangeSegment), Width: m.cellWidths.WidthQuote, Align: grid.Right},
+		{Text: textQuote(m.config.Asset, m.config.Styles, m.priceStyle), Width: m.cellWidths.WidthQuote, Align: grid.Right},
 	}
 	widthMinTerm := m.nameWidth() + WidthMarketState + m.cellWidths.WidthQuote + (3 * WidthGutter)
 
@@ -365,14 +334,15 @@ func textName(asset *c.Asset, styles theme.Styles, badges ...Badge) string {
 		styles.TextLabel(ansi.Truncate(asset.Name, WidthName, ""))
 }
 
-func textQuote(asset *c.Asset, styles theme.Styles, priceStyle lipgloss.Style, priceNoChangeSegment string, priceChangeSegment string) string {
+func textQuote(asset *c.Asset, styles theme.Styles, priceStyle lipgloss.Style) string {
 	if asset.QuoteUnavailable {
 		return styles.TextLabel("N/A") + "\n" + styles.TextLabel("N/A")
 	}
+	price := priceStyle.Render(u.ConvertFloatToString(asset.QuotePrice.Price, asset.Meta.IsVariablePrecision))
 	if math.IsNaN(asset.QuotePrice.Change) || math.IsInf(asset.QuotePrice.Change, 0) || math.IsNaN(asset.QuotePrice.ChangePercent) || math.IsInf(asset.QuotePrice.ChangePercent, 0) {
-		return priceNoChangeSegment + priceStyle.Render(priceChangeSegment) + "\n" + styles.TextLabel("N/A")
+		return price + "\n" + styles.TextLabel("N/A")
 	}
-	return priceNoChangeSegment + priceStyle.Render(priceChangeSegment) +
+	return price +
 		"\n" +
 		quoteChangeText(asset.QuotePrice.Change, asset.QuotePrice.ChangePercent, asset.Meta.IsVariablePrecision, styles)
 }
@@ -642,10 +612,10 @@ func formatTag(text string, style theme.Styles) string {
 	return style.Tag(" " + text + " ")
 }
 
-func frameCmd(id int) tea.Cmd {
-	// Row animator -> watchlist dispatcher -> matching row renderer: advance one frame.
-	return tea.Tick(50*time.Millisecond, func(t time.Time) tea.Msg {
-		return FrameMsg(id)
+func frameCmd(id int, generation uint64) tea.Cmd {
+	// Ignore older timers so rapid quotes get the full flash duration.
+	return tea.Tick(750*time.Millisecond, func(t time.Time) tea.Msg {
+		return FrameMsg{ID: id, Generation: generation}
 	})
 }
 

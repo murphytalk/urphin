@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
@@ -143,7 +144,7 @@ func TestRowUnavailableQuotesAndValuationPreserveKnownCosts(t *testing.T) {
 			if costs != styles.Text("90.00")+"\n"+ansi.NewStyle().Underline(true).Styled(styles.Text("110.00"))+"\n"+styles.Text("10.00") {
 				t.Fatalf("known costs must remain numeric and neutral: %q", costs)
 			}
-			quote := textQuote(asset, styles, lipgloss.NewStyle(), "100.00", "")
+			quote := textQuote(asset, styles, lipgloss.NewStyle())
 			if test.quote {
 				for _, text := range []string{quote, textQuoteExtended(asset, styles), textQuoteRange(asset, styles)} {
 					if text != "N/A\nN/A" {
@@ -237,21 +238,23 @@ func TestRowNoFlashAcrossMissingQuotesOrSymbolChanges(t *testing.T) {
 				newAsset.Symbol = "OTHER"
 			}
 			_, cmd := m.Update(UpdateAssetMsg(&newAsset))
-			if cmd != nil || m.priceChangeDirection != 0 || m.priceChangeSegment != "" || m.priceNoChangeSegment != "125.00" {
+			if cmd != nil || m.priceChangeDirection != 0 || m.config.Asset != &newAsset {
 				t.Fatal("missing or unrelated quotes must not start a flash")
 			}
-			if _, cmd := m.Update(FrameMsg(7)); cmd != nil {
+			if _, cmd := m.Update(FrameMsg{ID: 7, Generation: m.flashGeneration}); cmd != nil {
 				t.Fatal("stale frame must not revive a stopped flash")
 			}
 		})
 	}
 }
 
-func TestRowKnownQuoteFlashDirectionFramesAndCancellation(t *testing.T) {
-	for _, price := range []float64{101, 99} {
+func TestRowKnownQuoteFlashesWholePriceImmediatelyAndExpires(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	for _, price := range []float64{100.01, 99.99, 1000} {
 		t.Run(fmt.Sprint(price), func(t *testing.T) {
 			asset := rowAsset()
-			m := New(Config{ID: 7, Asset: asset, Styles: rowStyles(false)})
+			styles := theme.BuildMarketStyles(rowStyles(true), marketmove.Default(), true, true)
+			m := New(Config{ID: 7, Asset: asset, Styles: styles})
 			updated := *asset
 			updated.QuotePrice.Price = price
 			if _, cmd := m.Update(UpdateAssetMsg(&updated)); cmd == nil {
@@ -261,27 +264,69 @@ func TestRowKnownQuoteFlashDirectionFramesAndCancellation(t *testing.T) {
 			if price < 100 {
 				wantDirection = -1
 			}
-			if m.priceChangeDirection != wantDirection || m.priceChangeSegment == "" || m.frame != 0 {
-				t.Fatal("incorrect initial flash state")
+			if m.priceChangeDirection != wantDirection {
+				t.Fatal("incorrect initial flash direction")
 			}
-			if _, cmd := m.Update(FrameMsg(99)); cmd != nil || m.frame != 0 {
-				t.Fatal("frames belong only to their row")
+			wantColor := styles.Gain.GetForeground()
+			if wantDirection < 0 {
+				wantColor = styles.Loss.GetForeground()
 			}
-			for i := 1; i <= 4; i++ {
-				if _, cmd := m.Update(FrameMsg(7)); cmd == nil || m.frame != i {
-					t.Fatalf("frame %d was not advanced", i)
-				}
+			if m.priceStyle.GetBackground() != wantColor {
+				t.Fatal("price must have a directional background immediately")
 			}
-			if _, cmd := m.Update(FrameMsg(7)); cmd != nil {
-				t.Fatal("animation must finish after four frames")
+			want := m.priceStyle.Render(u.ConvertFloatToString(price, false))
+			if got := strings.Split(textQuote(&updated, styles, m.priceStyle), "\n")[0]; got != want {
+				t.Fatalf("whole price must flash: %q, want %q", got, want)
 			}
-			missing := updated
-			missing.QuoteUnavailable = true
-			m.Update(UpdateAssetMsg(&missing))
-			if _, cmd := m.Update(FrameMsg(7)); cmd != nil || m.priceChangeDirection != 0 {
-				t.Fatal("missing quote must cancel stale animation")
+			m.SetStyles(styles)
+			if m.priceStyle.GetBackground() != wantColor {
+				t.Fatal("style refresh must preserve active flash")
+			}
+			if _, cmd := m.Update(FrameMsg{ID: 99, Generation: m.flashGeneration}); cmd != nil || m.priceChangeDirection != wantDirection {
+				t.Fatal("timers belong only to their row")
+			}
+			if _, cmd := m.Update(FrameMsg{ID: 7, Generation: m.flashGeneration}); cmd != nil || m.priceChangeDirection != 0 {
+				t.Fatal("expiry must clear the flash without scheduling another timer")
+			}
+			if _, ok := m.priceStyle.GetBackground().(lipgloss.NoColor); !ok {
+				t.Fatal("expired flash must restore terminal background")
 			}
 		})
+	}
+}
+
+func TestRowNewQuoteIgnoresOldFlashTimer(t *testing.T) {
+	asset := rowAsset()
+	m := New(Config{ID: 7, Asset: asset, Styles: rowStyles(true)})
+	first := *asset
+	first.QuotePrice.Price++
+	m.Update(UpdateAssetMsg(&first))
+	oldTimer := FrameMsg{ID: 7, Generation: m.flashGeneration}
+	second := first
+	second.QuotePrice.Price -= 2
+	m.Update(UpdateAssetMsg(&second))
+	m.Update(oldTimer)
+	if m.priceChangeDirection != -1 {
+		t.Fatal("old timer must not clear the latest quote flash")
+	}
+	missing := second
+	missing.QuoteUnavailable = true
+	currentTimer := FrameMsg{ID: 7, Generation: m.flashGeneration}
+	m.Update(UpdateAssetMsg(&missing))
+	m.Update(currentTimer)
+	if m.priceChangeDirection != 0 {
+		t.Fatal("missing quote must cancel animation")
+	}
+}
+
+func TestRowFlashTimerHoldsFor750Milliseconds(t *testing.T) {
+	started := time.Now()
+	msg := frameCmd(7, 42)()
+	if time.Since(started) < 750*time.Millisecond {
+		t.Fatal("flash expired before 750ms")
+	}
+	if msg != (FrameMsg{ID: 7, Generation: 42}) {
+		t.Fatalf("wrong timer identity: %#v", msg)
 	}
 }
 
@@ -342,18 +387,17 @@ func TestRowValuationOnlyUpdatePreservesActivePriceFlash(t *testing.T) {
 	changed := *asset
 	changed.QuotePrice.Price++
 	m.Update(UpdateAssetMsg(&changed))
-	m.Update(FrameMsg(7))
-	frame, segment, direction := m.frame, m.priceChangeSegment, m.priceChangeDirection
+	generation, direction := m.flashGeneration, m.priceChangeDirection
 	valuation := changed
 	valuation.Position.Weight = 42
 	if _, cmd := m.Update(UpdateAssetMsg(&valuation)); cmd != nil {
 		t.Fatal("valuation-only update must not schedule a second animation")
 	}
-	if m.frame != frame || m.priceChangeSegment != segment || m.priceChangeDirection != direction || m.config.Asset.Position.Weight != 42 {
+	if m.flashGeneration != generation || m.priceChangeDirection != direction || m.config.Asset.Position.Weight != 42 {
 		t.Fatal("valuation-only updates must preserve animation and refresh derived state")
 	}
-	if _, cmd := m.Update(FrameMsg(7)); cmd == nil || m.frame != frame+1 {
-		t.Fatal("pending timer must continue the existing flash")
+	if _, cmd := m.Update(FrameMsg{ID: 7, Generation: generation}); cmd != nil || m.priceChangeDirection != 0 {
+		t.Fatal("pending timer must expire the existing flash")
 	}
 }
 

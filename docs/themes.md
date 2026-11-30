@@ -67,8 +67,9 @@ name the source and role; a requested theme that cannot load falls back to Mocha
 so the TUI still starts. The loader rejects unknown keys to catch misspellings.
 
 UI gain/loss colors follow amount direction. `app.price-colors: red-up` swaps UI
-gain and loss roles, including UI flashes; default is `green-up`. Legacy UI price
-gradients use the selected theme roles and reach their dim endpoint at 10%.
+gain and loss roles; default is `green-up`. Quote flashes use market colors.
+Legacy UI price gradients use the selected theme roles and reach their dim
+endpoint at 10%.
 
 Market move colors use a separate embedded green-up/red-down palette. `red-up`
 does not affect market moves. Their fixed percentage scale is shared by the TUI
@@ -90,9 +91,12 @@ cap. The dead zone affects color only: signed values and arrows remain visible.
 The watchlist marks daily leaders with `Daily Δ` and value/P&L leaders with
 `Value Δ`. Positive badges use green and negative badges use red at maximum
 market color intensity.
-Transient quote flashes still use full market endpoints to show latest-tick
-direction. Known amounts with unavailable percentages use neutral color. TUI
-neutral foreground adapts to the terminal background; if the terminal does not
+Quote changes immediately flash the entire price with a green background for an
+uptick or a red background for a downtick, with bold black text for contrast. The
+background clears after 750 ms; each new price change restarts that duration.
+Flashes use full market endpoints to show latest-tick direction. Known amounts
+with unavailable percentages use neutral color. TUI neutral foreground adapts
+to the terminal background; if the terminal does not
 reply, Urphin uses medium gray. `NO_COLOR` removes color while retaining signed
 text, arrows, badges, and underlining. Dashboard colors use its fixed dark
 background and do not follow terminal replies. For every non-neutral percentage,
@@ -119,8 +123,8 @@ gain/loss direction. Market moves always use green for up and red for down.
 
 `NO_COLOR` disables color whenever it is nonempty. Direction arrows, bold and
 underlining remain. The root view, heading, footer, watchlist, summary and viewport
-have no background. Backgrounds are used by `Selected` and `Popup`; reverse video
-on the single virtual cursor cell is retained.
+have no background. Backgrounds are used by `Selected`, `Popup`, and transient
+price flashes; reverse video on the single virtual cursor cell is retained.
 
 ## Flags
 
