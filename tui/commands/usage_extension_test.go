@@ -14,6 +14,7 @@ func TestExtensionUsage(t *testing.T) {
 		"OPTPOS": "OPTPOS [O <open_date1> [O <open_date2>] | E <exp_date1> [E <exp_date2>] | <cp> | <broker> | <ticker>]...",
 		"ELW":    "ELW [<is_closed>]",
 		"LEAP":   "LEAP [<date> [<edate>]]",
+		"RATIO":  "RATIO",
 		"TX":     "TX [<broker> [<ticker>] | <ccy> | <ticker>]",
 	} {
 		if got := Usage(name); got != want {
@@ -56,5 +57,8 @@ func TestExtensionCmdHelp(t *testing.T) {
 	}
 	if got := CmdHelp("TX"); got != "Show stock transactions" {
 		t.Fatalf("public command help in extension build = %q", got)
+	}
+	if CmdHelp("RATIO") == "" {
+		t.Fatal("RATIO help missing")
 	}
 }
