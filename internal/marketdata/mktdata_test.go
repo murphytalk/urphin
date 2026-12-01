@@ -143,13 +143,8 @@ func (f *testMktDataFeed) SetSymbols(_ context.Context, symbols []string, _ int)
 
 func (*testMktDataFeed) SetQuoteUpdates(chan<- c.QuoteUpdate) {}
 
-type testOptionFeed struct {
-	testMktDataFeed
-	optionSets [][]c.Option
-}
-
 type testPeriodicFeed struct {
-	testOptionFeed
+	testMktDataFeed
 	periodic        []string
 	periodicCalls   int
 	blockNext       bool
@@ -178,13 +173,10 @@ func (f *testPeriodicFeed) SetPeriodicSymbols(_ context.Context, symbols []strin
 }
 
 type legacyTestSubscription struct {
-	symbols       map[string]struct{}
-	channel       chan<- c.QuoteUpdate
-	quote         *Subscription
-	quoteDone     chan struct{}
-	optionChannel chan<- c.OptionQuote
-	option        *OptionSubscription
-	optionDone    chan struct{}
+	symbols   map[string]struct{}
+	channel   chan<- c.QuoteUpdate
+	quote     *Subscription
+	quoteDone chan struct{}
 }
 
 // legacyTestService keeps the old test fixtures exercising the owned API.
@@ -251,42 +243,6 @@ func (s *legacyTestService) Subscribe(id string, symbols []string, updates chan<
 	return errors.Join(errs...)
 }
 
-func (s *legacyTestService) SubscribeOption(id string, options []c.Option, updates chan<- c.OptionQuote) error {
-	if id == "" || updates == nil {
-		return errors.New("subscriber ID and option update channel are required")
-	}
-	s.muLegacy.Lock()
-	defer s.muLegacy.Unlock()
-	entry := s.legacy[id]
-	if entry == nil {
-		entry = &legacyTestSubscription{symbols: make(map[string]struct{})}
-		s.legacy[id] = entry
-	}
-	if entry.optionChannel != nil && entry.optionChannel != updates {
-		return fmt.Errorf("subscriber %q already uses a different option channel", id)
-	}
-	entry.optionChannel = updates
-	if entry.option != nil {
-		entry.option.Close()
-		<-entry.optionDone
-	}
-	option, err := s.Service.SubscribeOption(options)
-	if err != nil {
-		return err
-	}
-	entry.option, entry.optionDone = option, make(chan struct{})
-	go func(done chan struct{}) {
-		defer close(done)
-		for update := range option.Updates() {
-			select {
-			case updates <- update:
-			default:
-			}
-		}
-	}(entry.optionDone)
-	return nil
-}
-
 func (s *legacyTestService) Unsubscribe(id string) error {
 	s.Service.mu.RLock()
 	stopped := s.Service.state == lifecycleStopping || s.Service.state == lifecycleStopped
@@ -308,72 +264,7 @@ func (s *legacyTestService) Unsubscribe(id string) error {
 		entry.quote.Close()
 		<-entry.quoteDone
 	}
-	if entry.option != nil {
-		entry.option.Close()
-		<-entry.optionDone
-	}
 	return nil
-}
-
-func (f *testOptionFeed) SetOptions(_ context.Context, options []c.Option) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.optionSets = append(f.optionSets, slices.Clone(options))
-	return nil
-}
-
-func (*testOptionFeed) SetOptionQuotes(chan<- c.OptionQuote) {}
-
-func TestOptionSubscriptionsUseSelectedProviderAndYahooFallback(t *testing.T) {
-	selected := &testOptionFeed{}
-	yahoo := &testOptionFeed{}
-	unrelated := &testOptionFeed{}
-	owner := newTestMktDataState(t, map[c.QuoteSource]mktfeed.MktDataFeed{
-		"selected": selected, c.QuoteSourceYahoo: yahoo, "unrelated": unrelated,
-	}, lifecycleNew)
-	if err := owner.Start(MktDataConfig{CachePath: filepath.Join(t.TempDir(), "cache.json"), Cfg: &c.Config{App: c.AppCfg{MktDataFeed: "selected"}}}); err != nil {
-		t.Fatal(err)
-	}
-	options := []c.Option{{Ticker: "SPY", Expiry: "2027-01-15", Strike: 100, CP: "C"}}
-	optionUpdates := make(chan c.OptionQuote, 1)
-	if err := owner.SubscribeOption("watch", options, optionUpdates); err != nil {
-		t.Fatal(err)
-	}
-	awaitProviderStatus(t, owner, "selected", func(status ProviderStatus) bool {
-		return slices.Equal(status.AppliedOptions, options) && !status.Pending
-	})
-	awaitProviderStatus(t, owner, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
-		return slices.Equal(status.AppliedOptions, options) && !status.Pending
-	})
-	awaitProviderStatus(t, owner, "unrelated", func(status ProviderStatus) bool {
-		return len(status.AppliedOptions) == 0 && !status.Pending
-	})
-	owner.mu.Lock()
-	owner.handleOptionQuote(c.OptionQuote{Option: options[0], LastPrice: 2, QuoteSource: c.QuoteSourceYahoo})
-	owner.mu.Unlock()
-	select {
-	case quote := <-optionUpdates:
-		if quote.LastPrice != 2 || quote.QuoteSource != c.QuoteSourceYahoo {
-			t.Fatalf("Yahoo fallback quote while selected provider was silent = %+v", quote)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Yahoo fallback quote was not delivered while the selected provider was silent")
-	}
-	if err := owner.Unsubscribe("watch"); err != nil {
-		t.Fatal(err)
-	}
-	awaitProviderStatus(t, owner, "selected", func(status ProviderStatus) bool { return len(status.AppliedOptions) == 0 && !status.Pending })
-	awaitProviderStatus(t, owner, c.QuoteSourceYahoo, func(status ProviderStatus) bool { return len(status.AppliedOptions) == 0 && !status.Pending })
-	selected.mu.Lock()
-	defer selected.mu.Unlock()
-	if len(selected.optionSets) != 2 || !slices.Equal(selected.optionSets[0], options) || len(selected.optionSets[1]) != 0 {
-		t.Fatalf("selected provider option sets = %#v", selected.optionSets)
-	}
-	yahoo.mu.Lock()
-	defer yahoo.mu.Unlock()
-	if len(yahoo.optionSets) != 2 || !slices.Equal(yahoo.optionSets[0], options) || len(yahoo.optionSets[1]) != 0 {
-		t.Fatalf("Yahoo fallback option sets = %#v", yahoo.optionSets)
-	}
 }
 
 func awaitProviderStatus(t testing.TB, service interface {
@@ -474,222 +365,15 @@ func TestOwnedSubscriptionCloseRemovesTargetAndClosesChannel(t *testing.T) {
 	}
 }
 
-func TestOwnedOptionSubscriptionCloseRemovesTargetAndClosesChannel(t *testing.T) {
-	service := newTestMktData(t, nil)
-	option := c.Option{Ticker: "SPY", Expiry: "2027-01-15", Strike: 100, CP: "C"}
-	sub, err := service.Service.SubscribeOption([]c.Option{option})
-	if err != nil {
-		t.Fatal(err)
-	}
-	service.mu.RLock()
-	service.handleOptionQuote(c.OptionQuote{Option: option, LastPrice: 1})
-	service.mu.RUnlock()
-	select {
-	case <-sub.Updates():
-	case <-time.After(time.Second):
-		t.Fatal("option update missing")
-	}
-	sub.Close()
-	sub.Close()
-	service.mu.RLock()
-	service.handleOptionQuote(c.OptionQuote{Option: option, LastPrice: 2})
-	service.mu.RUnlock()
-	if _, open := <-sub.Updates(); open {
-		t.Fatal("option channel remained open")
-	}
-}
-
-func TestLatestOptionClosePriceUsesLegSideQuote(t *testing.T) {
-	service := newTestMktData(t, nil)
-	option := c.Option{Ticker: "SPY", Expiry: "2027-01-15", Strike: 100, CP: "C"}
-	service.handleOptionQuote(c.OptionQuote{Option: option, BidPrice: 1.25, AskPrice: 1.75, LastPrice: 1.5})
-	if got, ok := service.LatestOptionPrice(option); !ok || got != 1.5 {
-		t.Fatalf("LatestOptionPrice() = (%v, %t), want midpoint 1.5", got, ok)
-	}
-
-	for _, test := range []struct {
-		side string
-		want float64
-	}{{"B", 1.25}, {"S", 1.75}} {
-		if got, ok := service.LatestOptionClosePrice(option, test.side); !ok || got != test.want {
-			t.Errorf("LatestOptionClosePrice(%q) = (%v, %t), want %v", test.side, got, ok, test.want)
-		}
-	}
-
-	service.handleOptionQuote(c.OptionQuote{Option: option, LastPrice: 1.6})
-	if got, ok := service.LatestOptionClosePrice(option, "B"); !ok || got != 1.6 {
-		t.Fatalf("LatestOptionClosePrice() fallback = (%v, %t), want last trade 1.6", got, ok)
-	}
-
-	service.handleOptionQuote(c.OptionQuote{Option: option, AskPrice: 2})
-	if got, ok := service.LatestOptionClosePrice(option, "B"); !ok || got != 1 {
-		t.Fatalf("LatestOptionClosePrice() one-sided fallback = (%v, %t), want midpoint 1", got, ok)
-	}
-}
-
-func TestOptionYahooHandoffRejectsDelayedLast(t *testing.T) {
-	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceYahoo: &testOptionFeed{}, c.QuoteSourceAlpaca: &testOptionFeed{}})
-	option := c.Option{Ticker: "SPY", Expiry: "2027-01-15", Strike: 100, CP: "C"}
-	sub, err := service.Service.SubscribeOption([]c.Option{option})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Close()
-	service.mu.Lock()
-	service.handleOptionQuote(c.OptionQuote{Option: option, LastPrice: 1, QuoteSource: c.QuoteSourceYahoo})
-	service.mu.Unlock()
-	<-sub.Updates()
-	service.mu.Lock()
-	service.handleOptionQuote(c.OptionQuote{Option: option, BidPrice: 2, QuoteSource: c.QuoteSourceAlpaca})
-	service.mu.Unlock()
-	if quote, ok := service.latestOptionQuote(option); !ok || quote.LastPrice != 0 {
-		t.Fatalf("first alternate option quote = %+v, %t; Yahoo last price was carried into bid-only update", quote, ok)
-	}
-	if got, ok := service.LatestOptionClosePrice(option, "B"); !ok || got != 2 {
-		t.Fatalf("live option close = %v, %t; quote=%+v; want 2", got, ok, service.optionPrices[option])
-	}
-	if got, ok := service.LatestOptionClosePrice(option, "S"); !ok || got != 1 {
-		t.Fatalf("live option ask-side fallback = %v, %t; want bid/ask midpoint fallback 1", got, ok)
-	}
-	<-sub.Updates()
-	service.mu.Lock()
-	service.handleOptionQuote(c.OptionQuote{Option: option, LastPrice: 1.5, QuoteSource: c.QuoteSourceYahoo})
-	service.handleOptionQuote(c.OptionQuote{Option: option, LastPrice: 5})
-	service.mu.Unlock()
-	if got, ok := service.LatestOptionClosePrice(option, "B"); !ok || got != 2 {
-		t.Fatalf("delayed Yahoo option close = %v, %t; want 2", got, ok)
-	}
-	if got, ok := service.LatestOptionClosePrice(option, "S"); !ok || got != 1 {
-		t.Fatalf("delayed Yahoo option ask-side close = %v, %t; want unchanged midpoint fallback 1", got, ok)
-	}
-	if got, ok := service.LatestOptionPrice(option); !ok || got != 1 {
-		t.Fatalf("delayed Yahoo option latest price = %v, %t; want unchanged bid/ask midpoint 1", got, ok)
-	}
-	select {
-	case update := <-sub.Updates():
-		t.Fatalf("delayed Yahoo update delivered: %+v", update)
-	default:
-	}
-}
-
-func TestOptionCoverageRequiresDemandValidPriceAndRegisteredSource(t *testing.T) {
-	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{
-		c.QuoteSourceYahoo:  &testOptionFeed{},
-		c.QuoteSourceAlpaca: &testOptionFeed{},
-	})
-	contracts := []c.Option{
-		{Ticker: "SPY", Expiry: "2027-01-15", Strike: 100, CP: "CALL"},
-		{Ticker: "SPY", Expiry: "2027-02-19", Strike: 100, CP: "C"},
-		{Ticker: "SPY", Expiry: "2027-01-15", Strike: 105, CP: "C"},
-		{Ticker: "SPY", Expiry: "2027-01-15", Strike: 100, CP: "PUT"},
-		{Ticker: "SPY", Expiry: "2027-01-15", Strike: 110, CP: "C"},
-	}
-	sub, err := service.Service.SubscribeOption(contracts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Close()
-	post := func(quote c.OptionQuote) {
-		service.mu.Lock()
-		service.handleOptionQuote(quote)
-		service.mu.Unlock()
-	}
-	post(c.OptionQuote{Option: contracts[0], BidPrice: 1, QuoteSource: c.QuoteSourceAlpaca})
-	post(c.OptionQuote{Option: contracts[1], AskPrice: 2, QuoteSource: c.QuoteSourceAlpaca})
-	post(c.OptionQuote{Option: contracts[2], LastPrice: 3, QuoteSource: c.QuoteSourceAlpaca})
-	post(c.OptionQuote{Option: contracts[3], LastPrice: 4, QuoteSource: c.QuoteSourceAlpaca})
-	post(c.OptionQuote{Option: contracts[4], LastPrice: math.NaN(), QuoteSource: c.QuoteSourceAlpaca})
-	post(c.OptionQuote{Option: contracts[4], LastPrice: 5})
-	post(c.OptionQuote{Option: contracts[4], LastPrice: 6, QuoteSource: "unregistered"})
-
-	service.mu.RLock()
-	defer service.mu.RUnlock()
-	for _, option := range contracts[:4] {
-		normalized, _ := normalizeOption(option)
-		if _, covered := service.coveredOptions[normalized]; !covered {
-			t.Errorf("valid alternate quote did not cover normalized contract %+v", option)
-		}
-	}
-	uncovered, _ := normalizeOption(contracts[4])
-	if _, covered := service.coveredOptions[uncovered]; covered {
-		t.Fatal("invalid, unattributed, or unregistered quote disabled Yahoo fallback")
-	}
-	if len(service.coveredSymbols) != 0 {
-		t.Fatalf("option handoff covered underlying equity symbols: %v", service.coveredSymbols)
-	}
-}
-
-func TestOptionCoverageEndsWithLastSubscription(t *testing.T) {
-	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceYahoo: &testOptionFeed{}, c.QuoteSourceAlpaca: &testOptionFeed{}})
-	service.mu.Lock()
-	service.optionProvider = c.QuoteSourceAlpaca
-	service.mu.Unlock()
-	option := c.Option{Ticker: "SPY", Expiry: "2027-01-15", Strike: 100, CP: "C"}
-	first, _ := service.Service.SubscribeOption([]c.Option{option})
-	second, _ := service.Service.SubscribeOption([]c.Option{{Ticker: "SPY", Expiry: "2027-01-15", Strike: 100, CP: "CALL"}})
-	newOption := c.Option{Ticker: "SPY", Expiry: "2027-01-15", Strike: 105, CP: "P"}
-	post := func(source c.QuoteSource, last float64) {
-		service.mu.Lock()
-		service.handleOptionQuote(c.OptionQuote{Option: option, LastPrice: last, QuoteSource: source})
-		service.mu.Unlock()
-	}
-	post(c.QuoteSourceAlpaca, 2)
-	third, err := service.Service.SubscribeOption([]c.Option{newOption})
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
-		return !status.Pending && slices.Equal(status.AppliedOptions, []c.Option{newOption})
-	})
-	service.mu.RLock()
-	_, existingStillCovered := service.coveredOptions[option]
-	service.mu.RUnlock()
-	if !existingStillCovered {
-		t.Fatal("adding an uncovered contract released existing Yahoo coverage")
-	}
-	first.Close()
-	post(c.QuoteSourceYahoo, 1)
-	if got, ok := service.LatestOptionPrice(option); !ok || got != 2 {
-		t.Fatalf("coverage ended before last close: %v %t", got, ok)
-	}
-	second.Close()
-	third.Close()
-	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
-		return !status.Pending && len(status.AppliedOptions) == 0
-	})
-	awaitProviderStatus(t, service, c.QuoteSourceAlpaca, func(status ProviderStatus) bool {
-		return !status.Pending && len(status.AppliedOptions) == 0
-	})
-	third, err = service.Service.SubscribeOption([]c.Option{option})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer third.Close()
-	post(c.QuoteSourceYahoo, 3)
-	if got, ok := service.LatestOptionPrice(option); !ok || got != 3 {
-		t.Fatalf("new subscription did not accept Yahoo: %v %t", got, ok)
-	}
-}
-
 func TestYahooFallbackAcceptanceScenario(t *testing.T) {
 	yahoo := &testPeriodicFeed{}
-	alpaca := &testOptionFeed{}
+	alpaca := &testMktDataFeed{}
 	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceYahoo: yahoo, c.QuoteSourceAlpaca: alpaca})
-	service.mu.Lock()
-	service.optionProvider = c.QuoteSourceAlpaca
-	service.mu.Unlock()
 	equities, err := service.Service.Subscribe([]string{"AAPL", "MSFT"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer equities.Close()
-	call1 := c.Option{Ticker: "AAPL", Expiry: "2027-01-15", Strike: 200, CP: "C"}
-	call2 := c.Option{Ticker: "AAPL", Expiry: "2027-01-15", Strike: 210, CP: "C"}
-	options, err := service.Service.SubscribeOption([]c.Option{call1, call2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer options.Close()
 	postEquity := func(source c.QuoteSource, symbol string, price float64) {
 		t.Helper()
 		update := c.NewQuoteUpdate(c.AssetQuote{Symbol: symbol, Class: c.AssetClassStock, QuoteSource: source, QuotePrice: c.QuotePrice{Price: price}}, 0, 0)
@@ -697,47 +381,17 @@ func TestYahooFallbackAcceptanceScenario(t *testing.T) {
 		service.handleQuote(source, update)
 		service.mu.Unlock()
 	}
-	postOption := func(source c.QuoteSource, option c.Option, last float64) {
-		t.Helper()
-		service.mu.Lock()
-		service.handleOptionQuote(c.OptionQuote{Option: option, LastPrice: last, QuoteSource: source})
-		service.mu.Unlock()
-	}
 	postEquity(c.QuoteSourceYahoo, "AAPL", 90)
 	wantQuote(t, equities.Updates(), c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceYahoo, QuotePrice: c.QuotePrice{Price: 90}})
 	postEquity(c.QuoteSourceYahoo, "MSFT", 200)
 	wantQuote(t, equities.Updates(), c.AssetQuote{Symbol: "MSFT", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceYahoo, QuotePrice: c.QuotePrice{Price: 200}})
-	postOption(c.QuoteSourceYahoo, call1, 1)
-	postOption(c.QuoteSourceYahoo, call2, 2)
-	<-options.Updates()
-	<-options.Updates()
 	postEquity(c.QuoteSourceAlpaca, "AAPL", 100)
 	wantQuote(t, equities.Updates(), c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 100}})
-	postOption(c.QuoteSourceAlpaca, call1, 3)
-	<-options.Updates()
 	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool { return !status.Pending })
-	if got := service.Status()[c.QuoteSourceYahoo].AppliedOptions; !slices.Equal(got, []c.Option{call2}) {
-		t.Fatalf("Yahoo option fallback after first handoff = %v, want second call", got)
-	}
 	postEquity(c.QuoteSourceYahoo, "AAPL", 91)
-	postOption(c.QuoteSourceYahoo, call1, 4)
 	wantNoQuote(t, equities.Updates())
-	select {
-	case got := <-options.Updates():
-		t.Fatalf("stale Yahoo option update: %+v", got)
-	default:
-	}
-	postOption(c.QuoteSourceAlpaca, call2, 4)
-	<-options.Updates()
-	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool { return !status.Pending })
-	if got := service.Status()[c.QuoteSourceYahoo].AppliedOptions; len(got) != 0 {
-		t.Fatalf("Yahoo options after full contract coverage = %v, want empty", got)
-	}
 	if got, ok := service.LatestPrice("AAPL"); !ok || got != 100 {
 		t.Fatalf("AAPL latest = %v %t", got, ok)
-	}
-	if got, ok := service.LatestOptionPrice(call1); !ok || got != 3 {
-		t.Fatalf("AAPL call latest = %v %t", got, ok)
 	}
 	yahoo.mu.RLock()
 	periodic := yahoo.periodic
@@ -791,7 +445,7 @@ func TestYahooPeriodicWorkerConvergesAfterBlockedHandoffs(t *testing.T) {
 
 func TestYahooPeriodicWorkerRetriesAndIgnoresDuplicateHandoffs(t *testing.T) {
 	yahoo := &testPeriodicFeed{}
-	alpaca := &testOptionFeed{}
+	alpaca := &testMktDataFeed{}
 	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceYahoo: yahoo, c.QuoteSourceAlpaca: alpaca})
 	sub, err := service.Service.Subscribe([]string{"AAPL", "MSFT"})
 	if err != nil {

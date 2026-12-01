@@ -34,7 +34,6 @@ type MktData interface {
 	Start(config mktfeed.MktDataConfig) error
 	Stop() error
 	Subscribe(symbols []string) (*Subscription, error)
-	SubscribeOption(options []c.Option) (*OptionSubscription, error)
 	RegisterMktDataFeed(feedName c.QuoteSource, feed mktfeed.MktDataFeed)
 	Status() map[c.QuoteSource]ProviderStatus
 	LatestPrice(symbol string) (float64, bool)
@@ -42,8 +41,6 @@ type MktData interface {
 	Fundamental(symbol string) (Fundamental, bool)
 	// Fundamentals returns all company metadata ordered by ticker.
 	Fundamentals() []Fundamental
-	LatestOptionPrice(option c.Option) (float64, bool)
-	LatestOptionClosePrice(option c.Option, side string) (float64, bool)
 }
 
 // VisibleSubscriber attaches an ordered visible set atomically with logical subscriptions.
@@ -132,22 +129,20 @@ type seedTarget struct {
 type cleanupResult struct{ err error }
 
 type registry struct {
-	state             lifecycleState
-	subscribers       map[*Subscription]struct{}
-	optionSubscribers map[*OptionSubscription]struct{}
-	fxPairSet         map[string]struct{}
-	indexSet          map[string]struct{}
-	fxQuotes          map[string]c.AssetQuote
+	state       lifecycleState
+	subscribers map[*Subscription]struct{}
+	fxPairSet   map[string]struct{}
+	indexSet    map[string]struct{}
+	fxQuotes    map[string]c.AssetQuote
 }
 
 type Service struct {
+	extraService
 	mu             sync.RWMutex
 	priceMu        sync.RWMutex
 	prices         map[string]float64
 	fundamentals   map[string]Fundamental
-	optionPrices   map[c.Option]c.OptionQuote
 	coveredSymbols map[string]c.QuoteUpdate
-	coveredOptions map[c.Option]struct{}
 	registry
 	results  chan providerEvent
 	prune    chan struct{}
@@ -156,27 +151,25 @@ type Service struct {
 	stopOnce sync.Once
 	stopErr  error
 
-	feeds            map[c.QuoteSource]*providerRuntime
-	optionProvider   c.QuoteSource
-	factories        MktFeedFactoryMap
-	router           router
-	fxRequests       chan []string
-	fxPairRequests   chan []string
-	targetCurrency   string
-	ctx              context.Context
-	cancel           context.CancelFunc
-	workerCtx        context.Context
-	workerCancel     context.CancelFunc
-	chanError        chan error
-	chanQuotes       chan c.QuoteUpdate
-	chanOptionQuotes chan c.OptionQuote
-	chanRates        chan c.CurrencyRates
-	currencyRates    c.MonitorCurrencyRate
-	mktCache         c.Cache
-	yahooAPI         *unaryClientYahoo.UnaryAPI
+	feeds          map[c.QuoteSource]*providerRuntime
+	factories      MktFeedFactoryMap
+	router         router
+	fxRequests     chan []string
+	fxPairRequests chan []string
+	targetCurrency string
+	ctx            context.Context
+	cancel         context.CancelFunc
+	workerCtx      context.Context
+	workerCancel   context.CancelFunc
+	chanError      chan error
+	chanQuotes     chan c.QuoteUpdate
+	chanRates      chan c.CurrencyRates
+	currencyRates  c.MonitorCurrencyRate
+	mktCache       c.Cache
+	yahooAPI       *unaryClientYahoo.UnaryAPI
 
 	startDone      chan error
-	startRemaining int
+	startingFeeds  map[c.QuoteSource]bool
 	startErrors    []error
 	cleanupStarted bool
 	cleanupCause   error
@@ -188,19 +181,20 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 		quoteQueueSize = quoteChanSize
 	}
 	m := &Service{
-		results: make(chan providerEvent, 64),
-		prune:   make(chan struct{}, 1),
-		cleanup: make(chan cleanupResult, 1),
-		done:    make(chan struct{}),
-		registry: registry{state: state, subscribers: make(map[*Subscription]struct{}), optionSubscribers: make(map[*OptionSubscription]struct{}),
+		extraService: newExtraService(),
+		results:      make(chan providerEvent, 64),
+		prune:        make(chan struct{}, 1),
+		cleanup:      make(chan cleanupResult, 1),
+		done:         make(chan struct{}),
+		registry: registry{state: state, subscribers: make(map[*Subscription]struct{}),
 			fxPairSet: make(map[string]struct{}), indexSet: make(map[string]struct{}), fxQuotes: make(map[string]c.AssetQuote)},
 		feeds:  make(map[c.QuoteSource]*providerRuntime),
-		prices: make(map[string]float64), fundamentals: make(map[string]Fundamental), optionPrices: make(map[c.Option]c.OptionQuote),
-		coveredSymbols: make(map[string]c.QuoteUpdate), coveredOptions: make(map[c.Option]struct{}),
-		factories: MktFeedFactoryMap{c.QuoteSourceAlpaca: alpacaFactory},
-		router:    newRouter(),
-		chanError: make(chan error, errChanSize), chanQuotes: make(chan c.QuoteUpdate, quoteQueueSize),
-		chanOptionQuotes: make(chan c.OptionQuote, quoteChanSize), chanRates: make(chan c.CurrencyRates, quoteChanSize),
+		prices: make(map[string]float64), fundamentals: make(map[string]Fundamental),
+		coveredSymbols: make(map[string]c.QuoteUpdate),
+		factories:      MktFeedFactoryMap{c.QuoteSourceAlpaca: alpacaFactory},
+		router:         newRouter(),
+		chanError:      make(chan error, errChanSize), chanQuotes: make(chan c.QuoteUpdate, quoteQueueSize),
+		chanRates:      make(chan c.CurrencyRates, quoteChanSize),
 		fxRequests:     make(chan []string, quoteChanSize),
 		fxPairRequests: make(chan []string, quoteChanSize),
 	}
@@ -216,15 +210,34 @@ func (m *Service) Start(config mktfeed.MktDataConfig) error {
 	started := time.Now()
 	slog.Debug("Starting market-data service", "target_currency", config.TargetCurrency, "fx_pair_count", len(config.FxPairs))
 	m.mu.Lock()
-	err := m.start(cloneMktDataConfig(config))
+	config = cloneMktDataConfig(config)
+	err := m.start(config)
 	startDone := m.startDone
 	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
 	err = <-startDone
+	if err == nil {
+		err = m.startExtra(config)
+	}
 	slog.Debug("Market-data service startup completed", "duration", time.Since(started), "error", err)
 	return err
+}
+
+// startExtra runs after the provider startup acknowledgements. Cleanup waits
+// for it before releasing any resources borrowed from the primary feeds.
+func (m *Service) startExtra(config MktDataConfig) error {
+	m.mu.Lock()
+	if m.state != lifecycleRunning {
+		m.mu.Unlock()
+		return errors.New("market data service stopped during startup")
+	}
+	m.workers.Add(1)
+	m.mu.Unlock()
+	defer m.workers.Done()
+	m.startExtraMktFeed(config)
+	return m.ctx.Err()
 }
 
 func (m *Service) RegisterMktDataFeed(source c.QuoteSource, feed mktfeed.MktDataFeed) {
@@ -268,13 +281,12 @@ func cloneMktDataConfig(config mktfeed.MktDataConfig) mktfeed.MktDataConfig {
 	return config
 }
 
-func newYahooPriceFeed(config mktfeed.MktDataConfig, ctx context.Context, api *unaryClientYahoo.UnaryAPI, errors chan error, quotes chan c.QuoteUpdate, optionQuotes chan c.OptionQuote, requests chan []string) MktDataFeed {
+func newYahooPriceFeed(config mktfeed.MktDataConfig, ctx context.Context, api *unaryClientYahoo.UnaryAPI, errors chan error, quotes chan c.QuoteUpdate, requests chan []string) MktDataFeed {
 	return price.NewMonitorPriceYahoo(price.Config{
 		Ctx:                      ctx,
 		UnaryAPI:                 api,
 		ChanError:                errors,
 		ChanUpdateAssetQuote:     quotes,
-		ChanUpdateOptionQuote:    optionQuotes,
 		ChanRequestCurrencyRates: requests,
 	}, price.WithRefreshInterval(config.RefreshInterval))
 }
@@ -334,10 +346,6 @@ func (o *Service) run() {
 			o.mu.Lock()
 			o.handleQuote(update.QuoteSource, update)
 			o.mu.Unlock()
-		case update := <-o.chanOptionQuotes:
-			o.mu.Lock()
-			o.handleOptionQuote(update)
-			o.mu.Unlock()
 		case rates := <-o.chanRates:
 			o.mu.Lock()
 			o.handleRates(rates)
@@ -365,9 +373,7 @@ func (o *Service) bindQuotePublisher(feed mktfeed.MktDataFeed) {
 		return
 	}
 	feed.SetQuoteUpdates(o.chanQuotes)
-	if optionFeed, ok := feed.(mktfeed.OptionFeed); ok {
-		optionFeed.SetOptionQuotes(o.chanOptionQuotes)
-	}
+
 }
 
 func (o *Service) start(config mktfeed.MktDataConfig) error {
@@ -412,40 +418,32 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 
 	o.currencyRates = newYahooCurrencyRateMonitor(config, o.ctx, o.yahooAPI, o.mktCache, o.chanError, o.chanRates, o.fxRequests, o.fxPairRequests)
 	if config.RandomMktData {
-		slog.Warn("Only random market-data feed is enabled")
+		slog.Info("Selected equity market-data feed", "source", "random")
 	} else {
 		regExtendedMktFeedFactories(o.factories)
+		source := c.QuoteSourceYahoo
 		if config.Cfg != nil && config.Cfg.App.MktDataFeed != "" {
-			source := config.Cfg.App.MktDataFeed
-			if _, exists := o.feeds[source]; !exists {
-				factory, found := o.factories[source]
-				if !found {
-					slog.Warn("Market-data feed not registered; using Yahoo only")
-				} else {
-					feed, err := factory(config, o.ctx, o.chanError, o.chanQuotes)
-					if err != nil {
-						o.beginCleanup(fmt.Errorf("failed to create market-data feed: %w", err))
-						return nil
-					}
-					o.addProvider(source, feed)
-				}
-			}
-		} else {
-			slog.Warn("Yahoo market feed only")
+			source = config.Cfg.App.MktDataFeed
 		}
+		if source != c.QuoteSourceYahoo && o.feeds[source] == nil {
+			factory := o.factories[source]
+			if factory == nil {
+				slog.Warn("Using Yahoo for equities because the configured feed is unregistered", "source", source)
+				source = c.QuoteSourceYahoo
+			} else {
+				feed, err := factory(config, o.ctx, o.chanError, o.chanQuotes)
+				if err != nil {
+					o.beginCleanup(fmt.Errorf("failed to create market-data feed %s: %w", source, err))
+					return nil
+				}
+				o.addProvider(source, feed)
+			}
+		}
+		slog.Info("Selected equity market-data feed", "source", source)
 	}
 	if o.feeds[c.QuoteSourceYahoo] == nil {
-		o.addProvider(c.QuoteSourceYahoo, newYahooPriceFeed(config, o.ctx, o.yahooAPI, o.chanError, o.chanQuotes, o.chanOptionQuotes, o.fxRequests))
+		o.addProvider(c.QuoteSourceYahoo, newYahooPriceFeed(config, o.ctx, o.yahooAPI, o.chanError, o.chanQuotes, o.fxRequests))
 	}
-	o.optionProvider = c.QuoteSourceYahoo
-	if config.Cfg != nil {
-		if provider := o.feeds[config.Cfg.App.MktDataFeed]; provider != nil {
-			if _, ok := provider.feed.(mktfeed.OptionFeed); ok {
-				o.optionProvider = config.Cfg.App.MktDataFeed
-			}
-		}
-	}
-	o.reconcileOptions()
 	if err := o.currencyRates.Start(); err != nil {
 		o.beginCleanup(fmt.Errorf("start Yahoo currency-rate monitor: %w", err))
 		return nil
@@ -466,8 +464,9 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 		yahoo.setDesiredPeriodic(periodic)
 	}
 	sources := o.sources()
-	o.startRemaining = len(sources)
+	o.startingFeeds = make(map[c.QuoteSource]bool, len(sources))
 	for _, source := range sources {
+		o.startingFeeds[source] = true
 		provider := o.feeds[source]
 		provider.setVisible(o.providerSymbols(source, o.visibleUnion()))
 		provider.setDesired(o.providerSymbols(source, cloneSymbols(union)), o.captureSeedTargets(source, nil, union))
@@ -482,14 +481,14 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 		}
 		provider.start()
 	}
-	if o.startRemaining == 0 {
+	if len(o.startingFeeds) == 0 {
 		o.completeStart()
 	}
 	return nil
 }
 
 func (o *Service) completeStart() {
-	if o.state != lifecycleStarting || o.startRemaining != 0 {
+	if o.state != lifecycleStarting || len(o.startingFeeds) != 0 {
 		return
 	}
 	if len(o.startErrors) != 0 {
@@ -511,11 +510,13 @@ func (o *Service) registerFeed(source c.QuoteSource, feed mktfeed.MktDataFeed) {
 	}
 	o.addProvider(source, feed)
 	if o.state == lifecycleStarting || o.state == lifecycleRunning {
+		if o.state == lifecycleStarting {
+			o.startingFeeds[source] = true
+		}
 		union := o.symbolUnion()
 		provider := o.feeds[source]
 		provider.setVisible(o.providerSymbols(source, o.visibleUnion()))
 		provider.setDesired(o.providerSymbols(source, cloneSymbols(union)), o.captureSeedTargets(source, nil, union))
-		o.reconcileOptions()
 		provider.start()
 	}
 }
@@ -530,15 +531,11 @@ func (o *Service) beginCleanup(cause error) {
 	o.cleanupStarted = true
 	o.cleanupCause = cause
 	o.state = lifecycleStopping
+	o.extraService.closeSubscriptions()
 	for sub := range o.subscribers {
 		sub.closed = true
 		close(sub.updates)
 		delete(o.subscribers, sub)
-	}
-	for sub := range o.optionSubscribers {
-		sub.closed = true
-		close(sub.updates)
-		delete(o.optionSubscribers, sub)
 	}
 	cleanupStarted := time.Now()
 	slog.Debug("market data cleanup started", "feeds", len(o.feeds), "error", cause)
@@ -559,6 +556,9 @@ func (o *Service) beginCleanup(cause error) {
 		o.workers.Wait()
 		slog.Debug("market data provider workers stopped", "duration", time.Since(workersStarted))
 		var errs []error
+		if err := o.extraService.close(); err != nil {
+			errs = append(errs, err)
+		}
 		for _, feed := range feeds {
 			feedStarted := time.Now()
 			slog.Debug("stopping market data provider feed", "feed_type", fmt.Sprintf("%T", feed))

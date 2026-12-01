@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	reconnectLimit    = 20
-	reconnectDelay    = 150 * time.Millisecond
+	ReconnectLimit    = 20
+	ReconnectDelay    = 150 * time.Millisecond
 	commandBufferSize = 32
 	eventBufferSize   = 256
 	workerBufferSize  = 32
@@ -64,7 +64,6 @@ type MktDataFeed struct {
 	cancel               context.CancelFunc
 	snapshotClient       snapshotClient
 	streamClientFactory  streamClientFactory
-	optionFeed           *optionFeed
 	chanError            chan error
 	chanUpdateAssetQuote chan<- c.QuoteUpdate
 
@@ -83,7 +82,6 @@ func (*MktDataFeed) SupportFx() bool                         { return false }
 func (*MktDataFeed) SupportIndex() bool                      { return false }
 
 var _ mktfeed.MktDataFeed = (*MktDataFeed)(nil)
-var _ mktfeed.OptionFeed = (*MktDataFeed)(nil)
 var _ mktfeed.VisibilityFeed = (*MktDataFeed)(nil)
 
 func NewMktDataFeed(config Config) (*MktDataFeed, error) {
@@ -108,7 +106,6 @@ func NewMktDataFeed(config Config) (*MktDataFeed, error) {
 		cancel:               cancel,
 		snapshotClient:       snapshotter,
 		streamClientFactory:  streamFactory,
-		optionFeed:           newOptionFeed(ctx, config.Credentials, config.ChanError),
 		chanError:            config.ChanError,
 		chanUpdateAssetQuote: config.ChanUpdateAssetQuote,
 		commands:             make(chan actor.Command, commandBufferSize),
@@ -121,20 +118,12 @@ func NewMktDataFeed(config Config) (*MktDataFeed, error) {
 	return feed, nil
 }
 
-func (m *MktDataFeed) SetOptions(ctx context.Context, options []c.Option) error {
-	return m.optionFeed.SetOptions(ctx, options)
-}
-
-func (m *MktDataFeed) SetOptionQuotes(quotes chan<- c.OptionQuote) {
-	m.optionFeed.SetOptionQuotes(quotes)
-}
-
 func newStreamClient(credentials c.KeySecretCfg) streamClientFactory {
 	return func(initialSymbols []string, callbacks streamCallbacks) streamClient {
 		return stream.NewStocksClient(
 			marketdata.IEX,
 			stream.WithCredentials(credentials.Key, credentials.Secret),
-			stream.WithReconnectSettings(reconnectLimit, reconnectDelay),
+			stream.WithReconnectSettings(ReconnectLimit, ReconnectDelay),
 			stream.WithQuotes(callbacks.quote, initialSymbols...),
 			stream.WithConnectCallback(callbacks.connected),
 			stream.WithDisconnectCallback(callbacks.disconnected),
@@ -330,7 +319,7 @@ func combineContexts(parent, operation context.Context) (context.Context, contex
 
 func (m *MktDataFeed) run() {
 	var workers sync.WaitGroup
-	workers.Add(3)
+	workers.Add(2)
 	go func() {
 		defer workers.Done()
 		m.runSnapshotWorker()
@@ -338,10 +327,6 @@ func (m *MktDataFeed) run() {
 	go func() {
 		defer workers.Done()
 		m.runStreamWorker()
-	}()
-	go func() {
-		defer workers.Done()
-		m.optionFeed.run()
 	}()
 
 	owner := feedOwner{

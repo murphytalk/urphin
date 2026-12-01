@@ -337,3 +337,28 @@ func sessionRaceResponse(status int, body string) *http.Response {
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 }
+
+func TestGetJSONRequiresLocalPathAndOnlineMode(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		offline bool
+	}{
+		{path: "https://example.invalid/data"},
+		{path: "//example.invalid/data"},
+		{path: "data"},
+		{path: "/data", offline: true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			api := NewUnaryAPI(Config{BaseURL: "https://example.invalid", RandomMktData: tc.offline,
+				HTTPClient: &http.Client{Transport: currencyRoundTrip(func(*http.Request) (*http.Response, error) {
+					t.Fatal("made an HTTP request")
+					return nil, nil
+				})}})
+			t.Cleanup(api.CloseIdleConnections)
+			var value any
+			if err := api.GetJSON(t.Context(), tc.path, nil, &value); err == nil {
+				t.Fatal("expected Yahoo request error")
+			}
+		})
+	}
+}

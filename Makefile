@@ -25,9 +25,9 @@ $(DASHBOARD_CSS): $(DASHBOARD_CSS_INPUT) $(DASHBOARD_CSS_SOURCES) Makefile
 	touch $@
 
 # Build without the extensions submodule
-public: antlr-public dashboard-css
+public: dashboard-css
 	mkdir -p $(BUILD_DIR)
-	go build -tags public -o $(BUILD_DIR)/$(APP_NAME) ./tui
+	./antlr_generate.sh public go build -tags public -o $(BUILD_DIR)/$(APP_NAME) ./tui
 
 # Build with the extensions submodule
 build-extension: antlr-ext dashboard-css

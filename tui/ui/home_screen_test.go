@@ -877,21 +877,15 @@ func TestMutationWorkerRunsFilteredTXAfterCommit(t *testing.T) {
 		}
 		m.commandInvocation = inv
 		uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
-		alertCmd := uiTestUpdate(t, m, msg)
-		if alertCmd == nil {
+		uiTestUpdate(t, m, msg)
+		if !m.result.Active() || m.alert.HasActiveAlert() || !strings.Contains(m.result.View(), "TX") {
 			cancel()
-			t.Fatalf("%s result did not schedule popup", test.name)
+			t.Fatalf("%s did not present the follow-up TX table", test.name)
 		}
-		uiTestUpdate(t, m, alertCmd())
-		if !m.result.Active() || !m.alert.HasActiveAlert() || !strings.Contains(m.result.View(), "TX") {
-			cancel()
-			t.Fatalf("%s popup/table presentation missing", test.name)
-		}
-		uiTestUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 		uiTestUpdate(t, m, QuoteBatchMsg{})
 		if m.alert.HasActiveAlert() || !m.result.Active() || !reflect.DeepEqual(b.events, []string{"write", "tx"}) {
 			cancel()
-			t.Fatalf("%s popup dismissal or quote event changed committed table/work: active=%t events=%v", test.name, m.result.Active(), b.events)
+			t.Fatalf("%s quote event changed committed table/work: active=%t events=%v", test.name, m.result.Active(), b.events)
 		}
 		cancel()
 	}

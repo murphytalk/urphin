@@ -84,7 +84,7 @@ leave_resting() {  # resting state = real names, matching after_jj
 trap leave_resting EXIT
 
 case "${1:-}" in
-  public)    gen_public ;;
+  public)    gen_public; shift; if (( $# )); then "$@"; fi ;;
   extension) gen_extension ;;
   all)       gen_public; gen_extension ;;
   *)         echo "usage: $0 [public|extension|all]" >&2; exit 2 ;;

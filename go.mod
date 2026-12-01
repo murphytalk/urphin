@@ -6,7 +6,6 @@ require (
 	charm.land/bubbles/v2 v2.2.1
 	charm.land/bubbletea/v2 v2.1.1
 	charm.land/lipgloss/v2 v2.0.6
-	github.com/Nightsuki/goschwab v0.0.0-00010101000000-000000000000
 	github.com/achannarasappa/term-grid v0.2.4
 	github.com/alpacahq/alpaca-trade-api-go/v3 v3.11.0
 	github.com/antlr4-go/antlr/v4 v4.13.1
@@ -29,7 +28,7 @@ require (
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 )
 
-replace github.com/Nightsuki/goschwab => ./extension/mktfeed/schwab/goschwab //REPLACED
+//EXT REPLACE
 
 require (
 	cloud.google.com/go v0.118.0 // indirect
@@ -77,5 +76,4 @@ require (
 	golang.org/x/tools v0.48.0 // indirect
 	google.golang.org/protobuf v1.36.7 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
-	nhooyr.io/websocket v1.8.17 // indirect
 )
