@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,10 +58,18 @@ func TestDashboardBrowser(t *testing.T) {
 		Symbol: "EURUSD", Currency: c.Currency{FromCurrencyCode: "EUR", ToCurrencyCode: "USD", Rate: 1.2},
 	}})
 	initial.snapshot.SectorWeightsByTicker = map[string]map[string]float64{"LONG": {"technology": 0.6, "healthcare": 0.4}}
+	position := initial.snapshot.Positions["LONG"]
+	position.AvgCost = 120
+	initial.snapshot.Positions["LONG"] = position
 	f := &browserFixture{snapshotFixture: initial}
 	s.portfolio = f
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handlePage)
+	dashboardBuild, err := fs.Sub(assets, "build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux.Handle("GET /static/dashboard.css", http.StripPrefix("/static/", http.FileServer(http.FS(dashboardBuild))))
 	mux.Handle("GET /static/", http.FileServer(http.FS(assets)))
 	var streamsMu sync.Mutex
 	streams := map[*http.Request]context.CancelFunc{}

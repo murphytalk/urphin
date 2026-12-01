@@ -73,6 +73,30 @@ async function run() {
     await expectRows(first, ['LONG']);
     await first.locator('#sector-chart .sector-label').getByText('Technology', { exact: true }).waitFor(options);
     assert.equal(await first.locator('#sector-chart rect').count(), 2);
+    for (const tab of ['sector', 'ticker']) {
+      await first.locator(`[data-map-tab="${tab}"]`).click();
+      for (const metric of ['daily', 'cost']) {
+        await first.locator(`input[name="sector-metric"][value="${metric}"]`).check();
+        const colors = await first.locator(`#${tab}-chart`).evaluate((node, { tab, metric }) => {
+          const data = JSON.parse(document.querySelector('#dashboard-data').textContent);
+          const items = tab === 'sector' ? data.sectors : data.rows;
+          return [...node.querySelectorAll('g')].filter(group => group.querySelector('.sector-label')).map(group => {
+            const item = items.find(item => (item.name || item.symbol) === group.querySelector('.sector-label').textContent);
+            return {
+              expected: item[metric === 'cost' ? 'cost_text_color' : 'text_color'],
+              fills: [...group.querySelectorAll('text')].map(text => text.getAttribute('fill'))
+            };
+          });
+        }, { tab, metric });
+        assert.ok(colors.length);
+        for (const { expected, fills } of colors) {
+          assert.equal(expected === '#ffffff', metric === 'cost');
+          assert.ok(fills.every(fill => fill === expected));
+        }
+      }
+    }
+    await first.locator('[data-map-tab="sector"]').click();
+    await first.locator('input[name="sector-metric"][value="daily"]').check();
     await first.locator('.sector-legend').getByText('Healthcare', { exact: true }).waitFor(options);
     await first.locator('.positions-panel').getByText('Tech', { exact: true }).waitFor(options);
     await action(context, 'allocation');
@@ -118,7 +142,7 @@ async function run() {
       const group = [...document.querySelectorAll('#sector-chart g')].find(item => item.textContent.includes('Real Estate'));
       return group?.querySelector('rect')?.getAttribute('fill') !== previous;
     }, technologyBeforeMove, options);
-    await first.locator('.positions-panel').getByText('+206.00').first().waitFor(options);
+    await first.locator('.positions-panel').getByText('206.00', { exact: true }).first().waitFor(options);
     assert.equal(await first.locator('#scope option').first().evaluate(option => option === window.originalOption), true);
     assert.equal(await first.locator('#scope').evaluate(select => select === document.activeElement), true);
 

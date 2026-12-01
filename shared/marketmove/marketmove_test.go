@@ -33,6 +33,43 @@ func TestFixedScaleAndCurves(t *testing.T) {
 	}
 }
 
+func TestDailyTextGradient(t *testing.T) {
+	cap := 2.0
+	for _, curve := range []string{"linear", "sqrt", "tanh"} {
+		r, err := New(Config{DailyCapPercent: &cap, Curve: curve})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, test := range []struct {
+			percent float64
+			want    string
+		}{
+			{-100, "#ffffff"}, {-cap, "#ffffff"}, {cap, "#000000"}, {100, "#000000"},
+			{0, "#ffffff"}, {DeadZone, "#ffffff"}, {-DeadZone, "#ffffff"},
+			{math.NaN(), "#ffffff"}, {math.Inf(1), "#ffffff"}, {math.Inf(-1), "#ffffff"},
+		} {
+			if got := r.TextColorDaily(test.percent); got != test.want {
+				t.Errorf("%s text at %v%% = %s; want %s", curve, test.percent, got, test.want)
+			}
+		}
+		previous := "#ffffff"
+		for _, percent := range []float64{-2, -1, -.5, .5, 1, 2} {
+			got := r.TextColorDaily(percent)
+			if got > previous {
+				t.Errorf("%s text does not darken at %v%%: %s after %s", curve, percent, got, previous)
+			}
+			previous = got
+		}
+		if curve == "linear" {
+			if r.TextColorDaily(1) != "#404040" || r.TextColorDaily(-1) != "#bfbfbf" {
+				t.Fatal("linear text midpoint does not follow custom daily cap")
+			}
+		} else if r.TextColorDaily(1) == "#404040" {
+			t.Errorf("%s text ignores configured curve", curve)
+		}
+	}
+}
+
 func TestPaletteValidation(t *testing.T) {
 	for _, fixture := range []string{"", "other: {}", "default: {price_move_up_max: '#00ff00'}", "default: {price_move_up_max: '#00ff00', price_move_down_max: '#ff0000', extra: x}", "default:\n  price_move_up_max: '#00ff00'\n  price_move_up_max: '#ffffff'\n  price_move_down_max: '#ff0000'"} {
 		if _, _, err := parsePalette([]byte(fixture), "fixture"); err == nil {

@@ -376,12 +376,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if !msg.refresh {
-			kind, message := bubbleup.InfoKey, cleanAlertText(msg.content)
+			kind, message := bubbleup.ErrorKey, ""
+			showAlert := msg.err != nil
 			if msg.err != nil {
-				kind, message = bubbleup.ErrorKey, cleanAlertText(msg.err.Error())
+				message = cleanAlertText(msg.err.Error())
+			} else if msg.name == "G" || (msg.content == "" && msg.table == nil) {
+				kind, message = bubbleup.InfoKey, cleanAlertText(msg.content)
+				showAlert = true
 			}
-			if msg.name != "" {
-				if msg.err == nil && message == "" {
+			if showAlert && msg.name != "" {
+				if message == "" {
 					message = msg.name + " completed"
 				}
 				if ansi.StringWidth(message) > 160 {
