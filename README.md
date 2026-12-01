@@ -78,43 +78,8 @@ See [the command registry](./tui/commands/registry/registry.go),
 [command registration](./tui/commands/reg_extension.go), and
 [data backend hook](./data/data_extension.go).
 
-## Portfolio trade plans
-
-Configure `NEXT` and `REBALANCE` under `app` in the YAML file passed with `--config`.
-
-```yaml
-app:
-  google:
-    service-account-file: ~/.google-credentials/service-account.json
-    portfolio-sheet-id: 'replace-with-spreadsheet-id'
-```
-
-The spreadsheet ID is the text between `/d/` and the next slash in its URL.
-Share the spreadsheet with the service account's `client_email` as a Viewer.
-Urphin reads the single JSON key when either command reads the sheet and requests
-read-only Sheets access. The key path can be absolute, start with `~/`, or
-be relative to the config file.
-
-Run `NEXT` in the TUI or `urphin -C 'NEXT 1000 200 NO'` for JSON.
-`NEXT` reads portfolio targets and additional values from the `REBALANCE`
-named range. It uses holdings across all brokers from the configured data
-backend and falls back to sheet shares if a holdings lookup fails. Use USD
-quotes for this USD budget.
-
-The defaults are a $2,500 budget, a $500 overspend cap, and force spend enabled.
-The actual overspend allowance is the smaller of the dollar cap and 10% of
-the budget. Set `OVERSPEND` to override that fraction. Use `NEXT NO` to stop
-the remainder pass when another purchase would fail to improve allocation.
-`NEXT` reports suggested purchases without placing orders.
-
-Run `REBALANCE` in the TUI or `urphin -C 'REBALANCE 10 500'` for JSON.
-Both plans sell overweight positions to fund buys. The fractional strategy
-uses sell proceeds. The whole-share strategy can add up to 10% of proceeds
-or $500 by default, whichever is smaller. Both strategies cap buy budgets
-at the total shortfall and skip positions within 0.5 percentage points of target.
-
 ## Credits
 
 - [ticker](https://github.com/achannarasappa/ticker)
-  - The Yahoo Finance and CoinBase market data implementation, with changes to wire with my own market data framework.
-  - Watch list layout and display is also inspired by ticker, but the color theme is completedly rewritten and much more sophisticated, see [themes doc](docs/themes.md) for details.
+  - Watch list layout and display is inspired by ticker, but the color theme is completedly rewritten and much more sophisticated, see [themes doc](docs/themes.md) for details.
+  - The raw Yahoo Finance API access implementation is kept, but its price monitor mechanism is completed replaced by a market feed system, see [how market data is wired to UI](docs/ui-msg-flow.md) for details.
