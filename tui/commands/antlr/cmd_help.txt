@@ -11,6 +11,7 @@ G         | Start the live portfolio dashboard or show its URL if already runnin
 HELP      | Show help
 QQQ       | QQQ LEAP strategy advisor: show positions, delta, DTE, and recommendations
 MTX       | Summarize stock transactions since the selected month
+NEXT      | Plan whole-share purchases toward portfolio targets
 R         | Option trades return
 OPTCF     | Show total cash flow and fee for option trades
 PCAL      | PUT calendar

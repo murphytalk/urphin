@@ -90,6 +90,61 @@ somethingElse: 123
 	}
 }
 
+func TestLoadConfigResolvesServiceAccountKeyWithoutReadingIt(t *testing.T) {
+	dir := t.TempDir()
+	configDir := filepath.Join(dir, "config")
+	otherDir := filepath.Join(dir, "elsewhere")
+	home := filepath.Join(dir, "home")
+	for _, path := range []string{configDir, otherDir, home} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	configPath := filepath.Join(configDir, "urphin.yaml")
+	if err := os.WriteFile(configPath, []byte(`app:
+  google:
+    service-account-file: credentials/service-account.json
+    portfolio-spreadsheet-id: abc-123
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(otherDir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldwd)
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.App.Google == nil {
+		t.Fatal("Google config is nil")
+	}
+	if got, want := cfg.App.Google.ServiceAccountFile, filepath.Join(configDir, "credentials/service-account.json"); got != want {
+		t.Errorf("NEXT credentials path = %q, want %q", got, want)
+	}
+	if got, want := cfg.App.Google.PortfolioSheetID, "abc-123"; got != want {
+		t.Errorf("spreadsheet ID = %q, want %q", got, want)
+	}
+	absolutePath := filepath.Join(dir, "absolute-credentials.json")
+	for input, want := range map[string]string{
+		absolutePath:     absolutePath,
+		"~/service.json": filepath.Join(home, "service.json"),
+	} {
+		cfg, err := LoadConfig(writeCfg(t, "app:\n  google:\n    service-account-file: "+input+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.App.Google.ServiceAccountFile; got != want {
+			t.Errorf("credentials path = %q, want %q", got, want)
+		}
+	}
+}
+
 // TestLoadConfigKeepDaysPresence pins the pointer: an explicit 0 (keep every
 // rotated file) must stay distinguishable from a key that is not there at all,
 // which falls back to the default.

@@ -25,6 +25,7 @@ func registerPublic(r *Registry) {
 	r.Register(&PosCmd{})
 	r.Register(&DtxCmd{})
 	r.Register(&MtxCmd{})
+	r.Register(&NextCmd{})
 	r.Register(&FxtxCmd{})
 	r.Register(&AtxCmd{})
 	r.Register(&PropCmd{})

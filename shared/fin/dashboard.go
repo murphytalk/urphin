@@ -89,7 +89,7 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			d.Rows = append(d.Rows, row)
 			continue
 		}
-		if !finiteDashboard(h.Price) || h.Price <= 0 || currency == "" {
+		if !finite(h.Price) || h.Price <= 0 || currency == "" {
 			switch {
 			case currency == "":
 				row.Status = "Currency unavailable"
@@ -107,9 +107,9 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			continue
 		}
 		row.Native = h.Shares * h.Price
-		row.NativeAvailable = finiteDashboard(row.Native)
+		row.NativeAvailable = finite(row.Native)
 		rate, ok := FXRate(currency, base, rates)
-		if !ok || !finiteDashboard(row.Native*rate) {
+		if !ok || !finite(row.Native*rate) {
 			row.Status = "FX conversion unavailable"
 			d.Partial = true
 			d.Rows = append(d.Rows, row)
@@ -117,27 +117,27 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 		}
 		row.Base = row.Native * rate
 		row.BaseAvailable = true
-		row.DayChangeAvailable = h.HasPreviousClose && finiteDashboard(h.PreviousClose) && h.PreviousClose > 0
+		row.DayChangeAvailable = h.HasPreviousClose && finite(h.PreviousClose) && h.PreviousClose > 0
 		if row.DayChangeAvailable {
 			row.DayChange = h.Shares * (h.Price - h.PreviousClose) * rate
 			row.DayBasis = math.Abs(h.Shares * h.PreviousClose * rate)
-			row.DayChangeAvailable = finiteDashboard(row.DayChange) && finiteDashboard(row.DayBasis) && row.DayBasis > 0
+			row.DayChangeAvailable = finite(row.DayChange) && finite(row.DayBasis) && row.DayBasis > 0
 			if row.DayChangeAvailable {
 				row.DayChangePercent = row.DayChange / row.DayBasis * 100
-				row.DayChangeAvailable = finiteDashboard(row.DayChangePercent)
+				row.DayChangeAvailable = finite(row.DayChangePercent)
 			}
 		}
-		row.CostChangeAvailable = finiteDashboard(h.AvgCost) && h.AvgCost > 0
+		row.CostChangeAvailable = finite(h.AvgCost) && h.AvgCost > 0
 		if row.CostChangeAvailable {
 			costBasisNative := h.Shares * h.AvgCost
 			costBasisBase := costBasisNative * rate
 			row.CostChangeNative = row.Native - costBasisNative
 			row.CostBasis = math.Abs(costBasisBase)
 			row.CostChange = row.Base - costBasisBase
-			row.CostChangeAvailable = finiteDashboard(costBasisNative) && finiteDashboard(row.CostChangeNative) && finiteDashboard(row.CostBasis) && row.CostBasis > 0 && finiteDashboard(row.CostChange)
+			row.CostChangeAvailable = finite(costBasisNative) && finite(row.CostChangeNative) && finite(row.CostBasis) && row.CostBasis > 0 && finite(row.CostChange)
 			if row.CostChangeAvailable {
 				row.CostReturn = row.CostChange / row.CostBasis * 100
-				row.CostChangeAvailable = finiteDashboard(row.CostReturn)
+				row.CostChangeAvailable = finite(row.CostReturn)
 			}
 		}
 		exposure := math.Abs(row.Base)
@@ -186,15 +186,15 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			costComplete = false
 		}
 	}
-	if costComplete && costBasis > 0 && finiteDashboard(costChange) && finiteDashboard(costBasis) {
+	if costComplete && costBasis > 0 && finite(costChange) && finite(costBasis) {
 		costReturn := costChange / costBasis * 100
-		if finiteDashboard(costReturn) {
+		if finite(costReturn) {
 			d.CostChange, d.CostReturn, d.CostChangeAvailable = costChange, costReturn, true
 		}
 	}
 	for i := range d.Rows {
 		row := &d.Rows[i]
-		if row.BaseAvailable && d.GrossBase > 0 && finiteDashboard(row.Base) {
+		if row.BaseAvailable && d.GrossBase > 0 && finite(row.Base) {
 			row.Exposure = math.Abs(row.Base) / d.GrossBase * 100
 		}
 	}
@@ -209,9 +209,9 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			sector.Exposure = denominators[name] / d.GrossBase * 100
 		}
 		basis := sectorDenominators[name]
-		if !sectorUnavailable[name] && basis > 0 && finiteDashboard(basis) {
+		if !sectorUnavailable[name] && basis > 0 && finite(basis) {
 			change := sectorNumerators[name] / basis * 100
-			if finiteDashboard(change) {
+			if finite(change) {
 				sector.DailyChange, sector.DailyChangeAvailable = change, true
 			}
 		}
@@ -221,10 +221,10 @@ func CalculateDashboardValues(holdings []DashboardHolding, base string, rates ma
 			sector.DailyChangeLabel = "Daily change unavailable"
 		}
 		costBasis := costSectorDenominators[name]
-		if !costSectorUnavailable[name] && costBasis > 0 && finiteDashboard(costBasis) {
+		if !costSectorUnavailable[name] && costBasis > 0 && finite(costBasis) {
 			costChange := costSectorNumerators[name]
 			costReturn := costChange / costBasis * 100
-			if finiteDashboard(costChange) && finiteDashboard(costReturn) {
+			if finite(costChange) && finite(costReturn) {
 				sector.CostChange, sector.CostReturn, sector.CostChangeAvailable = costChange, costReturn, true
 			}
 		}
@@ -260,22 +260,22 @@ func FXRate(from, to string, rates map[string]float64) (float64, bool) {
 	if from == to {
 		return 1, from != ""
 	}
-	if rate := rates[from+to]; rate > 0 && finiteDashboard(rate) {
+	if rate := rates[from+to]; rate > 0 && finite(rate) {
 		return rate, true
 	}
-	if rate := rates[to+from]; rate > 0 && finiteDashboard(rate) && finiteDashboard(1/rate) {
+	if rate := rates[to+from]; rate > 0 && finite(rate) && finite(1/rate) {
 		return 1 / rate, true
 	}
 	return 0, false
 }
 
-func finiteDashboard(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
+func finite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
 
 func dashboardCurrencyValues(values map[string]float64) []DashboardCurrencyValue {
 	currencies := slices.Sorted(maps.Keys(values))
 	result := make([]DashboardCurrencyValue, 0, len(currencies))
 	for _, currency := range currencies {
-		if finiteDashboard(values[currency]) {
+		if finite(values[currency]) {
 			result = append(result, DashboardCurrencyValue{Currency: currency, Amount: values[currency]})
 		}
 	}
@@ -287,7 +287,7 @@ func dashboardSectorWeights(h DashboardHolding) map[string]float64 {
 	total := 0.0
 	for _, key := range slices.Sorted(maps.Keys(h.SectorWeights)) {
 		weight := h.SectorWeights[key]
-		if strings.TrimSpace(key) == "" || !finiteDashboard(weight) || weight < 0 || weight > 1 {
+		if strings.TrimSpace(key) == "" || !finite(weight) || weight < 0 || weight > 1 {
 			total = 0
 			break
 		}

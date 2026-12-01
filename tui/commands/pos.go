@@ -113,7 +113,7 @@ func (cmd *PosCmd) positions(ctx context.Context, app *setup.AppCtx, args map[st
 	}
 	prices, err := positionPrices(ctx, app, tickers)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("POS prices: %w", err)
 	}
 	for _, position := range positions {
 		price := prices[position.Sym]
@@ -149,11 +149,11 @@ func positionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (m
 		var err error
 		prices, err = cmdCtx.GetLastPrice(ctx, symbols)
 		if err != nil {
-			return nil, fmt.Errorf("get POS prices: %w", err)
+			return nil, err
 		}
 	} else {
 		if app.MktData == nil {
-			return nil, fmt.Errorf("POS market data is not configured")
+			return nil, fmt.Errorf("market data is not configured")
 		}
 		missing := make([]string, 0, len(symbols))
 		for _, symbol := range symbols {
@@ -166,7 +166,7 @@ func positionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (m
 		if len(missing) > 0 {
 			subscription, err := app.MktData.Subscribe(missing)
 			if err != nil {
-				return nil, fmt.Errorf("subscribe to POS prices: %w", err)
+				return nil, fmt.Errorf("subscribe to prices: %w", err)
 			}
 			defer subscription.Close()
 			waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -174,10 +174,10 @@ func positionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (m
 			for len(prices) < len(symbols) {
 				select {
 				case <-waitCtx.Done():
-					return nil, fmt.Errorf("wait for POS prices: %w", waitCtx.Err())
+					return nil, fmt.Errorf("wait for prices: %w", waitCtx.Err())
 				case quote, ok := <-subscription.Updates():
 					if !ok {
-						return nil, fmt.Errorf("POS price subscription closed before all quotes arrived")
+						return nil, fmt.Errorf("price subscription closed before all quotes arrived")
 					}
 					prices[quote.Symbol] = quote.QuotePrice.Price
 				}
@@ -187,7 +187,7 @@ func positionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (m
 	for _, symbol := range symbols {
 		price, ok := prices[symbol]
 		if !ok || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
-			return nil, fmt.Errorf("get POS price for %q: no valid price returned", symbol)
+			return nil, fmt.Errorf("no valid price returned for %q", symbol)
 		}
 	}
 	return prices, ctx.Err()
