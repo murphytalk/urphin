@@ -391,7 +391,7 @@ func resolveOneShotMktDataFeed(feed c.QuoteSource, override string, credentials 
 			slog.Error("Alpaca one-shot market-data lookup failed; falling back to Yahoo", "error", alpacaErr)
 			prices, yahooErr := mktdata.YahooGetLastPrices(requestCtx, tickers, cachePath, ctx.Cfg.App.RandomMktData)
 			if yahooErr != nil {
-				return nil, errors.Join(
+				return prices, errors.Join(
 					fmt.Errorf("Alpaca lookup failed: %w", alpacaErr),
 					fmt.Errorf("Yahoo fallback failed: %w", yahooErr),
 				)

@@ -144,50 +144,60 @@ func (cmd *PosCmd) positions(ctx context.Context, app *setup.AppCtx, args map[st
 }
 
 func positionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (map[string]float64, error) {
-	prices := make(map[string]float64, len(symbols))
-	if cmdCtx.GetLastPrice != nil {
-		var err error
-		prices, err = cmdCtx.GetLastPrice(ctx, symbols)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		if app.MktData == nil {
-			return nil, fmt.Errorf("market data is not configured")
-		}
-		missing := make([]string, 0, len(symbols))
-		for _, symbol := range symbols {
-			if price, ok := app.MktData.LatestPrice(symbol); ok {
-				prices[symbol] = price
-			} else {
-				missing = append(missing, symbol)
-			}
-		}
-		if len(missing) > 0 {
-			subscription, err := app.MktData.Subscribe(missing)
-			if err != nil {
-				return nil, fmt.Errorf("subscribe to prices: %w", err)
-			}
-			defer subscription.Close()
-			waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			for len(prices) < len(symbols) {
-				select {
-				case <-waitCtx.Done():
-					return nil, fmt.Errorf("wait for prices: %w", waitCtx.Err())
-				case quote, ok := <-subscription.Updates():
-					if !ok {
-						return nil, fmt.Errorf("price subscription closed before all quotes arrived")
-					}
-					prices[quote.Symbol] = quote.QuotePrice.Price
-				}
-			}
-		}
+	prices, err := fetchPositionPrices(ctx, app, symbols)
+	if err != nil {
+		return nil, err
 	}
 	for _, symbol := range symbols {
-		price, ok := prices[symbol]
-		if !ok || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+		if !validPositionPrice(prices[symbol]) {
 			return nil, fmt.Errorf("no valid price returned for %q", symbol)
+		}
+	}
+	return prices, nil
+}
+
+func validPositionPrice(price float64) bool {
+	return price > 0 && !math.IsNaN(price) && !math.IsInf(price, 0)
+}
+
+func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (map[string]float64, error) {
+	if cmdCtx.GetLastPrice != nil {
+		prices, err := cmdCtx.GetLastPrice(ctx, symbols)
+		if err != nil {
+			return prices, err
+		}
+		return prices, ctx.Err()
+	}
+	prices := make(map[string]float64, len(symbols))
+	if app.MktData == nil {
+		return nil, fmt.Errorf("market data is not configured")
+	}
+	missing := make([]string, 0, len(symbols))
+	for _, symbol := range symbols {
+		if price, ok := app.MktData.LatestPrice(symbol); ok {
+			prices[symbol] = price
+		} else {
+			missing = append(missing, symbol)
+		}
+	}
+	if len(missing) > 0 {
+		subscription, err := app.MktData.Subscribe(missing)
+		if err != nil {
+			return nil, fmt.Errorf("subscribe to prices: %w", err)
+		}
+		defer subscription.Close()
+		waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		for len(prices) < len(symbols) {
+			select {
+			case <-waitCtx.Done():
+				return prices, fmt.Errorf("wait for prices: %w", waitCtx.Err())
+			case quote, ok := <-subscription.Updates():
+				if !ok {
+					return nil, fmt.Errorf("price subscription closed before all quotes arrived")
+				}
+				prices[quote.Symbol] = quote.QuotePrice.Price
+			}
 		}
 	}
 	return prices, ctx.Err()

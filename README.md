@@ -78,20 +78,20 @@ See [the command registry](./tui/commands/registry/registry.go),
 [command registration](./tui/commands/reg_extension.go), and
 [data backend hook](./data/data_extension.go).
 
-## NEXT purchase plan
+## Portfolio trade plans
 
-Configure `NEXT` under `app` in the YAML file passed with `--config`.
+Configure `NEXT` and `REBALANCE` under `app` in the YAML file passed with `--config`.
 
 ```yaml
 app:
   google:
     service-account-file: ~/.google-credentials/service-account.json
-    portfolio-spreadsheet-id: 'replace-with-spreadsheet-id'
+    portfolio-sheet-id: 'replace-with-spreadsheet-id'
 ```
 
 The spreadsheet ID is the text between `/d/` and the next slash in its URL.
 Share the spreadsheet with the service account's `client_email` as a Viewer.
-Urphin reads the single JSON key when `NEXT` reads the sheet and requests
+Urphin reads the single JSON key when either command reads the sheet and requests
 read-only Sheets access. The key path can be absolute, start with `~/`, or
 be relative to the config file.
 
@@ -106,6 +106,12 @@ The actual overspend allowance is the smaller of the dollar cap and 10% of
 the budget. Set `OVERSPEND` to override that fraction. Use `NEXT NO` to stop
 the remainder pass when another purchase would fail to improve allocation.
 `NEXT` reports suggested purchases without placing orders.
+
+Run `REBALANCE` in the TUI or `urphin -C 'REBALANCE 10 500'` for JSON.
+Both plans sell overweight positions to fund buys. The fractional strategy
+uses sell proceeds. The whole-share strategy can add up to 10% of proceeds
+or $500 by default, whichever is smaller. Both strategies cap buy budgets
+at the total shortfall and skip positions within 0.5 percentage points of target.
 
 ## Credits
 
