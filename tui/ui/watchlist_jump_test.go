@@ -24,12 +24,12 @@ func TestQuickJumpCompletesAndSelectsWithoutChangingFooterOrFeed(t *testing.T) {
 	feed := newSessionTestFeed(t)
 	m.startPortfolio(feed)
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
-	m.commandInput.SetValue("partial command")
 	m.app.Settings.WatchlistFilters = map[string]c.WatchlistFilter{"Long Term": {Enabled: true, Tickers: []string{"B"}}}
 	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 	if !m.jumpOpen || m.selected != 0 || !m.jumpInput.Focused() || m.commandInput.Focused() {
 		t.Fatal("Tab must open the popup with input focus without switching")
 	}
+	m.commandInput.SetValue("partial command")
 	uiTestUpdate(t, m, tea.PasteMsg{Content: "lo"})
 	if m.jumpInput.ValidationStatus() != textinput.StatusValid || m.jumpInput.CurrentSuggestion() != "Long Term" {
 		t.Fatal("case-insensitive prefix did not validate or suggest a name with spaces")
@@ -104,8 +104,8 @@ func TestQuickJumpFocusButtonsCancelAndActivationKeys(t *testing.T) {
 		t.Run(key.Keystroke(), func(t *testing.T) {
 			m := uiTestModel(t, []databackend.Watchlist{{Name: "Main"}, {Name: "Long Term"}, {Name: "日本株"}}, nil)
 			uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
-			m.commandInput.SetValue("pending")
 			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+			m.commandInput.SetValue("pending")
 			uiTestUpdate(t, m, tea.PasteMsg{Content: "lo"})
 			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
@@ -125,10 +125,10 @@ func TestQuickJumpFocusButtonsCancelAndActivationKeys(t *testing.T) {
 			if m.jumpOpen || m.selected != 2 || m.commandInput.Value() != "pending" {
 				t.Fatal("activation must select focused button regardless of input and preserve footer")
 			}
-			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+			uiTestUpdate(t, m, uiTestKey(tea.KeyEscape))
 			uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
 			uiTestUpdate(t, m, uiTestKey(tea.KeyEscape))
-			if m.jumpOpen || m.selected != 2 || m.commandInput.Value() != "pending" || !m.commandInput.Focused() {
+			if m.jumpOpen || m.selected != 2 || !m.commandInput.Focused() {
 				t.Fatal("Escape must cancel without changing selection or footer")
 			}
 		})
@@ -293,5 +293,17 @@ func TestQuickJumpLayoutScrollingResizeAndCursor(t *testing.T) {
 	uiTestUpdate(t, m, uiTestKey(tea.KeyEscape))
 	if m.jumpOpen {
 		t.Fatal("Escape must close popup after shrinking terminal")
+	}
+}
+
+func TestTabWhileTypingCommandDoesNotOpenQuickJump(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "Main"}, {Name: "Other"}}, nil)
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
+	for _, r := range "NOPE" {
+		uiTestUpdate(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+	if m.jumpOpen || m.commandInput.Value() != "NOPE" {
+		t.Fatalf("Tab during command typing opened jump or changed input: open=%v value=%q", m.jumpOpen, m.commandInput.Value())
 	}
 }

@@ -511,7 +511,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, cmd
 			}
-			if m.commandVisible() && !m.result.Active() && len(m.app.Watchlists) > 0 {
+			// Typing a command must not pop the jump dialog; only an empty input
+			// turns Tab into the jump shortcut.
+			if m.commandVisible() && strings.TrimSpace(m.commandInput.Value()) == "" &&
+				!m.result.Active() && len(m.app.Watchlists) > 0 {
 				return m, m.openJump()
 			}
 			return m, nil
@@ -1419,17 +1422,17 @@ func (m *Model) syncCommandPromptStyle() {
 }
 
 func (m *Model) refreshCommandSuggestions() {
-	if m.commandHistory == nil || m.commandInput.Value() == "" {
+	value := m.commandInput.Value()
+	if strings.TrimSpace(value) == "" {
 		m.commandInput.SetSuggestions(nil)
 		return
 	}
-	best := m.commandHistory.Best(m.commandInput.Value())
-	if best == m.commandInput.Value() {
-		best = ""
+	// Command names come second so an existing history line stays the best match.
+	suggestions := commands.HelpCommands()
+	if m.commandHistory != nil {
+		if best := m.commandHistory.Best(value); best != "" && best != value {
+			suggestions = append([]string{best}, suggestions...)
+		}
 	}
-	if best == "" {
-		m.commandInput.SetSuggestions(nil)
-	} else {
-		m.commandInput.SetSuggestions([]string{best})
-	}
+	m.commandInput.SetSuggestions(suggestions)
 }

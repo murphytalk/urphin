@@ -2,7 +2,7 @@
 
 The home-screen footer has a right-aligned command field when terminal width is at least 80 columns. `home-screen.go` owns input, key routing, history, layout and execution; `command_input.go` adapts parser results to text coloring and diagnostics.
 
-Live input checks syntax and shows grammar-derived usage for a fully valid command. Errors take priority. Command names auto-case to uppercase; argument case stays as typed. Enter saves nonempty input to `~/.urphin/history.log`, parses again, and calls `commands.RunCmd`. Returned errors appear above the footer; command output remains outside this UI flow. Tab accepts the best history candidate when present, otherwise it opens quick jump from the visible watchlist. Shift+Tab selects the next watchlist. Usage is clipped to one row and is generated for public commands during ANTLR generation.
+Live input checks syntax and shows grammar-derived usage for a fully valid command. Errors take priority. Command names auto-case to uppercase; argument case stays as typed. Enter saves nonempty input to `~/.urphin/history.log`, parses again, and calls `commands.RunCmd`. Returned errors appear above the footer; command output remains outside this UI flow. Tab accepts the current suggestion — a matching command name or the best history line for the typed prefix — and with an empty input it opens quick jump from the visible watchlist. Shift+Tab selects the next watchlist. Usage is clipped to one row and is generated for public commands during ANTLR generation.
 
 Tests live in `command_input_test.go`, `home_screen_test.go` and `textinput_validation_test.go`. Public and extension parser generation create usage metadata from their active grammar.
 

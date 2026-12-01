@@ -774,3 +774,21 @@ func TestDashboardCommandOnlyPostsPopupAndPreservesResult(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandInputSuggestsCommandName(t *testing.T) {
+	m := uiTestModel(t, nil, nil)
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
+	for _, r := range "re" {
+		uiTestUpdate(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if got := m.commandInput.CurrentSuggestion(); got != "REBALANCE" {
+		t.Fatalf("suggestion = %q, want REBALANCE", got)
+	}
+	if view := ansi.Strip(m.commandInput.View()); !strings.Contains(view, "BALANCE") {
+		t.Fatalf("ghost text missing from %q", view)
+	}
+	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
+	if got := m.commandInput.Value(); got != "REBALANCE" {
+		t.Fatalf("Tab completion = %q", got)
+	}
+}
