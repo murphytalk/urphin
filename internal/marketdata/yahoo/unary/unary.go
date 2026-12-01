@@ -250,6 +250,22 @@ func (u *UnaryAPI) GetOptionLastPrice(ctx context.Context, ticker, optionType, e
 	return u.owner.getOptionLastPrice(ctx, ticker, optionType, expiration, strike)
 }
 
+// GetRegularMarketPrices returns the regular-session price and its previous close.
+func (u *UnaryAPI) GetRegularMarketPrices(ctx context.Context, ticker string) (c.QuotePrice, error) {
+	ctx, cancel := u.requestContext(ctx)
+	defer cancel()
+	result, err := u.owner.getQuotes(ctx, []string{ticker}, []string{"regularMarketPrice", "regularMarketPreviousClose"})
+	if err != nil {
+		return c.QuotePrice{}, err
+	}
+	for _, quote := range result.QuoteResponse.Quotes {
+		if quote.Symbol == ticker {
+			return c.QuotePrice{Price: quote.RegularMarketPrice.Raw, PricePrevClose: quote.RegularMarketPreviousClose.Raw}, nil
+		}
+	}
+	return c.QuotePrice{}, fmt.Errorf("Yahoo returned no quote for ticker %q", ticker)
+}
+
 func (u *requestOwner) getAssetQuotes(ctx context.Context, symbols []string) ([]c.QuoteUpdate, error) {
 	result, err := u.getQuotes(ctx, symbols, []string{"shortName", "marketState", "currency", "regularMarketChange", "regularMarketChangePercent", "regularMarketPrice", "regularMarketPreviousClose", "regularMarketOpen", "regularMarketDayRange", "regularMarketDayHigh", "regularMarketDayLow", "regularMarketVolume", "postMarketChange", "postMarketChangePercent", "postMarketPrice", "preMarketChange", "preMarketChangePercent", "preMarketPrice", "fiftyTwoWeekHigh", "fiftyTwoWeekLow", "marketCap", "sector", "industry"})
 
