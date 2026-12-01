@@ -88,8 +88,9 @@ type Config struct {
 	App      AppCfg            `yaml:"app"`
 	Postgres map[string]string `yaml:"postgres"`
 	Alpaca   KeySecretCfg      `yaml:"alpaca"`
-	Longport KeySecretCfg      `yaml:"longport"`
 	//EXT_CFG1
+	//EXT_CFG2
+	//EXT_CFG3
 }
 
 type CurrencyRates map[string]CurrencyRate
