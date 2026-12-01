@@ -668,6 +668,11 @@ func newYahooAPI(mktCache c.Cache, randomMktData bool) *unaryClientYahoo.UnaryAP
 	return unaryClientYahoo.NewUnaryAPI(yahooAPIConfig(mktCache, randomMktData))
 }
 
+// NewYahooUnaryAPI opens a one-shot client with the application's Yahoo session settings.
+func NewYahooUnaryAPI(cachePath string, randomMktData bool) *unaryClientYahoo.UnaryAPI {
+	return newYahooAPI(cache.New(cachePath), randomMktData)
+}
+
 func yahooAPIConfig(mktCache c.Cache, randomMktData bool) unaryClientYahoo.Config {
 	return unaryClientYahoo.Config{
 		BaseURL:           yahooBaseURL,

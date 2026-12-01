@@ -10,11 +10,12 @@ import (
 	"github.com/murphytalk/urphin/internal/theme"
 	"github.com/murphytalk/urphin/internal/util"
 	"github.com/murphytalk/urphin/shared/fin"
+	"github.com/murphytalk/urphin/shared/portfolio"
 	"github.com/murphytalk/urphin/tui/setup"
 )
 
 type RebalanceCmd struct {
-	readValues allocationSheetReader
+	readValues portfolio.AllocationSheetReader
 }
 
 func (*RebalanceCmd) Name() string { return "REBALANCE" }

@@ -4,25 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"math"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/evertras/bubble-table/table"
 	"github.com/murphytalk/urphin/internal/theme"
 	"github.com/murphytalk/urphin/internal/util"
 	"github.com/murphytalk/urphin/shared/fin"
-	"github.com/murphytalk/urphin/shared/gsheet"
+	"github.com/murphytalk/urphin/shared/portfolio"
 	"github.com/murphytalk/urphin/tui/setup"
 )
 
 type NextCmd struct {
-	readValues allocationSheetReader
+	readValues portfolio.AllocationSheetReader
 }
 
 func (*NextCmd) Name() string { return "NEXT" }
@@ -69,68 +67,29 @@ func (cmd *NextCmd) plan(ctx context.Context, app *setup.AppCtx, args map[string
 	return plan, nil
 }
 
-type allocationSheetReader func(context.Context, string, string) ([][]any, error)
-
-func loadAllocationHoldings(ctx context.Context, app *setup.AppCtx, readValues allocationSheetReader) ([]fin.NextHolding, error) {
-	if app.Cfg == nil || app.Cfg.App.Google == nil || app.Cfg.App.Google.ServiceAccountFile == "" {
+func loadAllocationHoldings(ctx context.Context, app *setup.AppCtx, readValues portfolio.AllocationSheetReader) ([]fin.NextHolding, error) {
+	if app.Cfg == nil {
 		return nil, fmt.Errorf("requires app.google.service-account-file")
 	}
-	cfg := app.Cfg.App.Google
-	if cfg.PortfolioSheetID == "" {
-		return nil, fmt.Errorf("requires app.google.portfolio-sheet-id")
-	}
-	if readValues == nil {
-		readValues = gsheet.NewReader(cfg.ServiceAccountFile).ReadValues
-	}
-	values, err := readValues(ctx, cfg.PortfolioSheetID, "REBALANCE")
+	holdings := []fin.NextHolding{}
+	err := portfolio.ReadAllocationRows(ctx, app.Cfg.App.Google, readValues, func(row portfolio.AllocationRow) error {
+		target, err := nextTarget(row.Cell(1))
+		if err != nil {
+			return fmt.Errorf("invalid target allocation in REBALANCE row %d", row.Number)
+		}
+		adjustment, err := row.AdditionalValue()
+		if err != nil {
+			return err
+		}
+		position, err := row.Position(ctx, app.Db)
+		if err != nil {
+			return err
+		}
+		holdings = append(holdings, fin.NextHolding{Symbol: row.Symbol, Target: target, Shares: position.Shares, AdditionalValue: adjustment})
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("read REBALANCE: %w", err)
-	}
-
-	holdings := make([]fin.NextHolding, 0, len(values))
-	seen := make(map[string]bool, len(values))
-	for i, row := range values {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		cell := func(index int) any {
-			if index < len(row) {
-				return row[index]
-			}
-			return nil
-		}
-		symbol, ok := cell(0).(string)
-		if cell(0) == nil || (ok && strings.TrimSpace(symbol) == "") {
-			continue
-		}
-		if !ok || strings.TrimSpace(symbol) != symbol || strings.ContainsFunc(symbol, unicode.IsControl) || seen[symbol] {
-			return nil, fmt.Errorf("invalid or duplicate symbol in REBALANCE row %d", i+1)
-		}
-		seen[symbol] = true
-		target, err := nextTarget(cell(1))
-		if err != nil {
-			return nil, fmt.Errorf("invalid target allocation in REBALANCE row %d", i+1)
-		}
-		adjustment, err := nextCellNumber(cell(5), true)
-		if err != nil {
-			return nil, fmt.Errorf("invalid additional value in REBALANCE row %d", i+1)
-		}
-		if app.Db == nil {
-			return nil, fmt.Errorf("data backend is not configured")
-		}
-		position, err := app.Db.CalculatePositionAndVWAP(ctx, nil, symbol)
-		shares := position.Pos.Shares
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			shares, err = nextCellNumber(cell(2), false)
-			if err != nil {
-				return nil, fmt.Errorf("backend holdings unavailable and invalid sheet shares in REBALANCE row %d", i+1)
-			}
-			slog.Warn("Used sheet shares after position lookup failed", "symbol", symbol)
-		}
-		holdings = append(holdings, fin.NextHolding{Symbol: symbol, Target: target, Shares: shares, AdditionalValue: adjustment})
+		return nil, err
 	}
 	return holdings, nil
 }
@@ -212,27 +171,7 @@ func nextTarget(cell any) (float64, error) {
 		value, err := nextNumber(strings.TrimSuffix(strings.TrimSpace(text), "%"))
 		return value / 100, err
 	}
-	return nextCellNumber(cell, false)
-}
-
-var nextCurrencyFormatting = strings.NewReplacer(",", "", "$", "")
-
-func nextCellNumber(cell any, optional bool) (float64, error) {
-	switch value := cell.(type) {
-	case float64:
-		return value, nil
-	case string:
-		if strings.TrimSpace(value) != "" {
-			return nextNumber(nextCurrencyFormatting.Replace(value))
-		}
-	case nil:
-	default:
-		return 0, fmt.Errorf("invalid number cell")
-	}
-	if optional {
-		return 0, nil
-	}
-	return 0, fmt.Errorf("missing number")
+	return portfolio.AllocationCellNumber(cell, false)
 }
 
 func nextTable(plan fin.NextPlan, styles theme.Styles) (string, table.Model) {
