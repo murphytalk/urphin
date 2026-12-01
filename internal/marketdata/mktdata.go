@@ -64,7 +64,7 @@ func NewMktDataWithQuoteQueueSize(size int) MktData {
 	return newService(nil, lifecycleNew, size)
 }
 
-// YahooGetLastPrices fetches one fresh Yahoo quote batch and returns prices keyed by symbol.
+// YahooGetLastPrices returns available prices keyed by symbol and an error for an incomplete batch.
 func YahooGetLastPrices(ctx context.Context, symbols []string, cachePath string, randomMktData bool) (map[string]float64, error) {
 	if len(symbols) == 0 {
 		return map[string]float64{}, nil
@@ -83,7 +83,7 @@ func YahooGetLastPrices(ctx context.Context, symbols []string, cachePath string,
 	prices, err := lastPricesFromQuotes(symbols, quotesBySymbol)
 	if err != nil {
 		slog.Error("Yahoo one-shot market-data quote response was incomplete", "error", err, "symbols", symbols)
-		return nil, err
+		return prices, err
 	}
 	slog.Info("Received Yahoo one-shot market-data quotes", "symbols", symbols)
 	return prices, nil
@@ -649,15 +649,19 @@ func cloneSymbols(symbols map[string]struct{}) []string {
 
 func lastPricesFromQuotes(symbols []string, quotesBySymbol map[string]*c.AssetQuote) (map[string]float64, error) {
 	prices := make(map[string]float64, len(symbols))
+	var missingErr error
 	for _, symbol := range symbols {
 		quote, exists := quotesBySymbol[symbol]
 		if !exists || quote == nil {
-			return nil, fmt.Errorf("Yahoo returned no quote for ticker %q", symbol)
+			if missingErr == nil {
+				missingErr = fmt.Errorf("Yahoo returned no quote for ticker %q", symbol)
+			}
+			continue
 		}
 		prices[symbol] = quote.QuotePrice.Price
 	}
 
-	return prices, nil
+	return prices, missingErr
 }
 
 func newYahooAPI(mktCache c.Cache, randomMktData bool) *unaryClientYahoo.UnaryAPI {

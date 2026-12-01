@@ -46,15 +46,11 @@ func PlanNextTrades(ctx context.Context, holdings []NextHolding, budget NextBudg
 		return NextPlan{}, fmt.Errorf("invalid investment budget or overspend allowance")
 	}
 	plan := NextPlan{Budget: budget.Amount, Rows: make([]NextTrade, len(holdings))}
-	values := make([]float64, len(holdings))
-	var total float64
+	values, total, err := allocationValues(holdings)
+	if err != nil {
+		return NextPlan{}, err
+	}
 	for i, h := range holdings {
-		value := h.Shares*h.Price + h.AdditionalValue
-		if !finite(h.Price) || !finite(value) || !finite(h.Target) {
-			return NextPlan{}, fmt.Errorf("invalid allocation inputs for %q", h.Symbol)
-		}
-		values[i] = value
-		total += value
 		plan.Rows[i] = NextTrade{Symbol: h.Symbol, Price: h.Price, TargetAllocation: h.Target}
 	}
 	if !finite(total + limit) {
@@ -64,7 +60,7 @@ func PlanNextTrades(ctx context.Context, holdings []NextHolding, budget NextBudg
 	shortfalls := make([]float64, len(holdings))
 	var totalShortfall float64
 	for i, h := range holdings {
-		plan.Rows[i].AllocationBefore = nextWeight(values[i], total)
+		plan.Rows[i].AllocationBefore = allocationWeight(values[i], total)
 		if h.Price > 0 {
 			shortfalls[i] = max(0, h.Target*(total+budget.Amount)-values[i])
 			totalShortfall += shortfalls[i]
@@ -119,12 +115,26 @@ func PlanNextTrades(ctx context.Context, holdings []NextHolding, budget NextBudg
 		buy(best, 1)
 	}
 	for i := range plan.Rows {
-		plan.Rows[i].AllocationAfter = nextWeight(values[i], total)
+		plan.Rows[i].AllocationAfter = allocationWeight(values[i], total)
 	}
 	return plan, nil
 }
 
-func nextWeight(value, total float64) float64 {
+func allocationValues(holdings []NextHolding) ([]float64, float64, error) {
+	values := make([]float64, len(holdings))
+	var total float64
+	for i, holding := range holdings {
+		value := holding.Shares*holding.Price + holding.AdditionalValue
+		if !finite(holding.Price) || !finite(value) || !finite(holding.Target) {
+			return nil, 0, fmt.Errorf("invalid allocation inputs for %q", holding.Symbol)
+		}
+		values[i] = value
+		total += value
+	}
+	return values, total, nil
+}
+
+func allocationWeight(value, total float64) float64 {
 	if total == 0 {
 		return 0
 	}

@@ -40,7 +40,7 @@ func TestNextParseAndRegistration(t *testing.T) {
 	app := &setup.AppCtx{Cfg: &c.Config{App: c.AppCfg{
 		Google: &c.GoogleCfg{ServiceAccountFile: filepath.Join(t.TempDir(), "missing.json")},
 	}}}
-	if _, err := RunCmd(t.Context(), app, "NEXT", nil, true); err == nil || !strings.Contains(err.Error(), "app.google.portfolio-spreadsheet-id") {
+	if _, err := RunCmd(t.Context(), app, "NEXT", nil, true); err == nil || !strings.Contains(err.Error(), "app.google.portfolio-sheet-id") {
 		t.Fatalf("missing spreadsheet ID error = %v", err)
 	}
 	app.Cfg.App.Google.PortfolioSheetID = "test-sheet"

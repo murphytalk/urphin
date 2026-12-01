@@ -1866,12 +1866,12 @@ func TestLastPricesFromQuotesErrorsWhenRequestedQuoteIsMissing(t *testing.T) {
 		"AAPL": {QuotePrice: c.QuotePrice{Price: 10}},
 	}
 
-	got, err := lastPricesFromQuotes([]string{"AAPL", "GOOG"}, quotes)
+	got, err := lastPricesFromQuotes([]string{"GOOG", "AAPL"}, quotes)
 	if err == nil || !strings.Contains(err.Error(), `"GOOG"`) {
 		t.Fatalf("lastPricesFromQuotes() error = %v, want missing GOOG quote error", err)
 	}
-	if got != nil {
-		t.Errorf("lastPricesFromQuotes() = %v, want nil prices on error", got)
+	if len(got) != 1 || got["AAPL"] != 10 {
+		t.Errorf("lastPricesFromQuotes() = %v, want available AAPL price", got)
 	}
 }
 

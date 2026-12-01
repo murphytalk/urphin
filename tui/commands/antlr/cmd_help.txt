@@ -12,6 +12,7 @@ HELP      | Show help
 QQQ       | QQQ LEAP strategy advisor: show positions, delta, DTE, and recommendations
 MTX       | Summarize stock transactions since the selected month
 NEXT      | Plan whole-share purchases toward portfolio targets
+REBALANCE | Plan sales and whole-share or fractional-share purchases toward portfolio targets
 R         | Option trades return
 OPTCF     | Show total cash flow and fee for option trades
 PCAL      | PUT calendar

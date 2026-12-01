@@ -22,7 +22,7 @@ import (
 )
 
 type NextCmd struct {
-	readValues func(context.Context, string, string) ([][]any, error)
+	readValues allocationSheetReader
 }
 
 func (*NextCmd) Name() string { return "NEXT" }
@@ -54,28 +54,44 @@ func (cmd *NextCmd) plan(ctx context.Context, app *setup.AppCtx, args map[string
 	if err != nil {
 		return fin.NextPlan{}, err
 	}
+	holdings, err := loadAllocationHoldings(ctx, app, cmd.readValues)
+	if err != nil {
+		return fin.NextPlan{}, fmt.Errorf("NEXT %w", err)
+	}
+	if err := priceAllocationHoldings(ctx, app, holdings, false); err != nil {
+		return fin.NextPlan{}, fmt.Errorf("NEXT prices: %w", err)
+	}
+	plan, err := fin.PlanNextTrades(ctx, holdings, budget)
+	if err != nil {
+		return fin.NextPlan{}, fmt.Errorf("NEXT allocation: %w", err)
+	}
+	slices.SortFunc(plan.Rows, func(a, b fin.NextTrade) int { return strings.Compare(a.Symbol, b.Symbol) })
+	return plan, nil
+}
+
+type allocationSheetReader func(context.Context, string, string) ([][]any, error)
+
+func loadAllocationHoldings(ctx context.Context, app *setup.AppCtx, readValues allocationSheetReader) ([]fin.NextHolding, error) {
 	if app.Cfg == nil || app.Cfg.App.Google == nil || app.Cfg.App.Google.ServiceAccountFile == "" {
-		return fin.NextPlan{}, fmt.Errorf("NEXT requires app.google.service-account-file")
+		return nil, fmt.Errorf("requires app.google.service-account-file")
 	}
 	cfg := app.Cfg.App.Google
 	if cfg.PortfolioSheetID == "" {
-		return fin.NextPlan{}, fmt.Errorf("NEXT requires app.google.portfolio-sheet-id")
+		return nil, fmt.Errorf("requires app.google.portfolio-sheet-id")
 	}
-	readValues := cmd.readValues
 	if readValues == nil {
 		readValues = gsheet.NewReader(cfg.ServiceAccountFile).ReadValues
 	}
 	values, err := readValues(ctx, cfg.PortfolioSheetID, "REBALANCE")
 	if err != nil {
-		return fin.NextPlan{}, fmt.Errorf("NEXT read REBALANCE: %w", err)
+		return nil, fmt.Errorf("read REBALANCE: %w", err)
 	}
 
 	holdings := make([]fin.NextHolding, 0, len(values))
-	symbols := make([]string, 0, len(values))
 	seen := make(map[string]bool, len(values))
 	for i, row := range values {
 		if err := ctx.Err(); err != nil {
-			return fin.NextPlan{}, err
+			return nil, err
 		}
 		cell := func(index int) any {
 			if index < len(row) {
@@ -88,50 +104,62 @@ func (cmd *NextCmd) plan(ctx context.Context, app *setup.AppCtx, args map[string
 			continue
 		}
 		if !ok || strings.TrimSpace(symbol) != symbol || strings.ContainsFunc(symbol, unicode.IsControl) || seen[symbol] {
-			return fin.NextPlan{}, fmt.Errorf("NEXT invalid or duplicate symbol in REBALANCE row %d", i+1)
+			return nil, fmt.Errorf("invalid or duplicate symbol in REBALANCE row %d", i+1)
 		}
 		seen[symbol] = true
 		target, err := nextTarget(cell(1))
 		if err != nil {
-			return fin.NextPlan{}, fmt.Errorf("NEXT invalid target allocation in REBALANCE row %d", i+1)
+			return nil, fmt.Errorf("invalid target allocation in REBALANCE row %d", i+1)
 		}
 		adjustment, err := nextCellNumber(cell(5), true)
 		if err != nil {
-			return fin.NextPlan{}, fmt.Errorf("NEXT invalid additional value in REBALANCE row %d", i+1)
+			return nil, fmt.Errorf("invalid additional value in REBALANCE row %d", i+1)
 		}
 		if app.Db == nil {
-			return fin.NextPlan{}, fmt.Errorf("NEXT data backend is not configured")
+			return nil, fmt.Errorf("data backend is not configured")
 		}
 		position, err := app.Db.CalculatePositionAndVWAP(ctx, nil, symbol)
 		shares := position.Pos.Shares
 		if err != nil {
 			if ctx.Err() != nil {
-				return fin.NextPlan{}, ctx.Err()
+				return nil, ctx.Err()
 			}
 			shares, err = nextCellNumber(cell(2), false)
 			if err != nil {
-				return fin.NextPlan{}, fmt.Errorf("NEXT backend holdings unavailable and invalid sheet shares in REBALANCE row %d", i+1)
+				return nil, fmt.Errorf("backend holdings unavailable and invalid sheet shares in REBALANCE row %d", i+1)
 			}
-			slog.Warn("NEXT used sheet shares after position lookup failed", "symbol", symbol)
+			slog.Warn("Used sheet shares after position lookup failed", "symbol", symbol)
 		}
-		symbols = append(symbols, symbol)
 		holdings = append(holdings, fin.NextHolding{Symbol: symbol, Target: target, Shares: shares, AdditionalValue: adjustment})
 	}
-	if len(symbols) > 0 {
-		prices, err := positionPrices(ctx, app, symbols)
-		if err != nil {
-			return fin.NextPlan{}, fmt.Errorf("NEXT prices: %w", err)
-		}
-		for i := range holdings {
-			holdings[i].Price = prices[holdings[i].Symbol]
+	return holdings, nil
+}
+
+func priceAllocationHoldings(ctx context.Context, app *setup.AppCtx, holdings []fin.NextHolding, allowMissing bool) error {
+	if len(holdings) == 0 {
+		return nil
+	}
+	symbols := make([]string, len(holdings))
+	for i, holding := range holdings {
+		symbols[i] = holding.Symbol
+	}
+	getPrices := positionPrices
+	if allowMissing {
+		getPrices = fetchPositionPrices
+	}
+	prices, err := getPrices(ctx, app, symbols)
+	if err != nil && (!allowMissing || prices == nil) {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i, symbol := range symbols {
+		if price := prices[symbol]; validPositionPrice(price) {
+			holdings[i].Price = price
 		}
 	}
-	plan, err := fin.PlanNextTrades(ctx, holdings, budget)
-	if err != nil {
-		return fin.NextPlan{}, fmt.Errorf("NEXT allocation: %w", err)
-	}
-	slices.SortFunc(plan.Rows, func(a, b fin.NextTrade) int { return strings.Compare(a.Symbol, b.Symbol) })
-	return plan, nil
+	return nil
 }
 
 func nextBudget(args map[string]string) (fin.NextBudget, error) {
@@ -209,16 +237,7 @@ func nextCellNumber(cell any, optional bool) (float64, error) {
 
 func nextTable(plan fin.NextPlan, styles theme.Styles) (string, table.Model) {
 	headers := []string{"Symbol", "Price", "Expected Alloc", "Alloc Before", "Shares to Buy", "Budget Spent", "Alloc After"}
-	widths := make([]int, len(headers))
-	rows := make([]table.Row, 0, len(plan.Rows)+1)
-	addRow := func(cells ...string) {
-		data := table.RowData{}
-		for i, cell := range cells {
-			widths[i] = max(widths[i], lipgloss.Width(cell))
-			data[headers[i]] = cell
-		}
-		rows = append(rows, table.NewRow(data))
-	}
+	rows := make([][]string, 0, len(plan.Rows)+1)
 	number := func(value float64) string { return util.ConvertFloatToStringWithThousandsSeparator(value, false) }
 	percent := func(value float64) string { return number(value*100) + "%" }
 	for _, row := range plan.Rows {
@@ -226,10 +245,24 @@ func nextTable(plan fin.NextPlan, styles theme.Styles) (string, table.Model) {
 		if row.SharesToBuy > 0 {
 			shares, spent = strconv.FormatInt(row.SharesToBuy, 10), "$"+number(row.BudgetSpent)
 		}
-		addRow(row.Symbol, number(row.Price), percent(row.TargetAllocation), percent(row.AllocationBefore),
-			shares, spent, percent(row.AllocationAfter))
+		rows = append(rows, []string{row.Symbol, number(row.Price), percent(row.TargetAllocation), percent(row.AllocationBefore),
+			shares, spent, percent(row.AllocationAfter)})
 	}
-	addRow("Total Spent", "", "", "", "", "$"+number(plan.TotalSpent))
+	rows = append(rows, []string{"Total Spent", "", "", "", "", "$" + number(plan.TotalSpent)})
+	return "Investment Budget: $" + number(plan.Budget), allocationTable(headers, rows, styles)
+}
+
+func allocationTable(headers []string, records [][]string, styles theme.Styles) table.Model {
+	widths := make([]int, len(headers))
+	rows := make([]table.Row, 0, len(records))
+	for _, cells := range records {
+		data := table.RowData{}
+		for i, cell := range cells {
+			widths[i] = max(widths[i], lipgloss.Width(cell))
+			data[headers[i]] = cell
+		}
+		rows = append(rows, table.NewRow(data))
+	}
 	columns := make([]table.Column, 0, len(headers))
 	for i, header := range headers {
 		style := lipgloss.NewStyle().Padding(0, 1)
@@ -238,8 +271,7 @@ func nextTable(plan fin.NextPlan, styles theme.Styles) (string, table.Model) {
 		}
 		columns = append(columns, table.NewColumn(header, header, max(widths[i], lipgloss.Width(header))+2).WithStyle(style))
 	}
-	model := table.New(columns).WithRows(rows).WithRowBorder(true).
+	return table.New(columns).WithRows(rows).WithRowBorder(true).
 		WithBaseStyle(lipgloss.NewStyle().Align(lipgloss.Right).Foreground(styles.TextColor)).
 		WithBorderForeground(styles.MutedColor).HeaderStyle(styles.Accent.Bold(true)).Focused(true)
-	return "Investment Budget: $" + number(plan.Budget), model
 }
