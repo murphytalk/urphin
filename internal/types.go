@@ -29,6 +29,11 @@ type MktFeedCfg struct {
 	QuoteQueueSize int `yaml:"quote-queue-size"`
 }
 
+type GoogleCfg struct {
+	PortfolioSheetID   string `yaml:"portfolio-sheet-id"`
+	ServiceAccountFile string `yaml:"service-account-file"`
+}
+
 type AppCfg struct {
 	// LogSize is the rotation threshold in megabytes; 0 (or absent) means
 	// logging.DefaultMaxSize.
@@ -40,6 +45,7 @@ type AppCfg struct {
 	Cache                     string      `yaml:"cache"`
 	Databackend               string      `yaml:"databackend"`
 	MktFeed                   MktFeedCfg  `yaml:"mkt-feed"`
+	Google                    *GoogleCfg  `yaml:"google"`
 	MktDataFeed               QuoteSource `yaml:"mkt-data-feed"`
 	RandomMktData             bool        `yaml:"random-mkt-data"`
 	FxPairs                   []string    `yaml:"fx-pairs"`

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/goccy/go-yaml"
 	databackend "github.com/murphytalk/urphin/data/backend"
@@ -50,7 +51,32 @@ func loadConfig[T any](path string) (*T, error) {
 }
 
 func LoadConfig(path string) (*c.Config, error) {
-	return loadConfig[c.Config](path)
+	cfg, err := loadConfig[c.Config](path)
+	if err != nil {
+		return nil, err
+	}
+	if google := cfg.App.Google; google != nil && google.ServiceAccountFile != "" {
+		resolved, err := resolveConfigPath(path, google.ServiceAccountFile)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Google Sheets credential path: %w", err)
+		}
+		google.ServiceAccountFile = resolved
+	}
+	return cfg, nil
+}
+
+func resolveConfigPath(configPath, path string) (string, error) {
+	if strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(home, path[2:])
+	}
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	return filepath.Abs(filepath.Join(filepath.Dir(configPath), path))
 }
 
 func LoadSettings(path string) (*c.Settings, error) {

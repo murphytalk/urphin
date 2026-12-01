@@ -78,6 +78,35 @@ See [the command registry](./tui/commands/registry/registry.go),
 [command registration](./tui/commands/reg_extension.go), and
 [data backend hook](./data/data_extension.go).
 
+## NEXT purchase plan
+
+Configure `NEXT` under `app` in the YAML file passed with `--config`.
+
+```yaml
+app:
+  google:
+    service-account-file: ~/.google-credentials/service-account.json
+    portfolio-spreadsheet-id: 'replace-with-spreadsheet-id'
+```
+
+The spreadsheet ID is the text between `/d/` and the next slash in its URL.
+Share the spreadsheet with the service account's `client_email` as a Viewer.
+Urphin reads the single JSON key when `NEXT` reads the sheet and requests
+read-only Sheets access. The key path can be absolute, start with `~/`, or
+be relative to the config file.
+
+Run `NEXT` in the TUI or `urphin -C 'NEXT 1000 200 NO'` for JSON.
+`NEXT` reads portfolio targets and additional values from the `REBALANCE`
+named range. It uses holdings across all brokers from the configured data
+backend and falls back to sheet shares if a holdings lookup fails. Use USD
+quotes for this USD budget.
+
+The defaults are a $2,500 budget, a $500 overspend cap, and force spend enabled.
+The actual overspend allowance is the smaller of the dollar cap and 10% of
+the budget. Set `OVERSPEND` to override that fraction. Use `NEXT NO` to stop
+the remainder pass when another purchase would fail to improve allocation.
+`NEXT` reports suggested purchases without placing orders.
+
 ## Credits
 
 - [ticker](https://github.com/achannarasappa/ticker)
