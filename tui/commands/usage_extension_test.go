@@ -40,7 +40,7 @@ func TestExtensionCmdHelp(t *testing.T) {
 	if got := CmdHelp("AOTX"); got != "Add an option transaction" {
 		t.Fatalf("extension command help = %q", got)
 	}
-	if got := CmdHelp("ELW"); got != "List options expired last week. Optional: CLOSED to include manually closed trades." {
+	if got := CmdHelp("ELW"); got != "List options that expired Monday through Saturday of the previous week. CLOSED lists trades manually closed in that interval." {
 		t.Fatalf("ELW help was not trimmed: %q", got)
 	}
 	if got := CmdHelp("TX"); got != "Show stock transactions" {
