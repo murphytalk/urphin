@@ -8,7 +8,7 @@ import (
 )
 
 func TestPublicHelpOmitsExtensionCommands(t *testing.T) {
-	for _, name := range []string{"OPT", "OPTP", "AOTX", "ELW", "OPTCF", "INCOME", "R", "QQQ"} {
+	for _, name := range []string{"OPT", "OPTP", "AOTX", "ELW", "OPTCF", "INCOME", "R", "QQQ", "LEAP"} {
 		if slices.Contains(HelpCommands(), name) {
 			t.Errorf("public HELP includes extension command %s", name)
 		}

@@ -13,6 +13,7 @@ func TestExtensionUsage(t *testing.T) {
 		"OPTP":   "OPTP <ticker> [<date> [<filter>] | <filter>]",
 		"OPTPOS": "OPTPOS [O <open_date1> [O <open_date2>] | E <exp_date1> [E <exp_date2>] | <cp> | <broker> | <ticker>]...",
 		"ELW":    "ELW [<is_closed>]",
+		"LEAP":   "LEAP [<date> [<edate>]]",
 		"TX":     "TX [<broker> [<ticker>] | <ccy> | <ticker>]",
 	} {
 		if got := Usage(name); got != want {
@@ -33,6 +34,16 @@ func TestExtensionUsage(t *testing.T) {
 		if marker.MatchString(Usage(name)) {
 			t.Errorf("%s has unresolved marker: %s", name, Usage(name))
 		}
+	}
+}
+
+func TestLEAPDispatch(t *testing.T) {
+	name, args, err := Parse("LEAP 20270101 20270701")
+	if err != nil || name != "LEAP" || args["date"] != "20270101" || args["edate"] != "20270701" {
+		t.Fatalf("LEAP parsed as %s %v, %v", name, args, err)
+	}
+	if _, ok := cmdReg.Get(name); !ok || CmdHelp(name) == "" {
+		t.Fatal("LEAP registration or help missing")
 	}
 }
 

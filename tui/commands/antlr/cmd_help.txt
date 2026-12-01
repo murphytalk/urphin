@@ -17,7 +17,6 @@ R         | Option trades return
 OPTCF     | Show total cash flow and fee for option trades
 PCAL      | PUT calendar
 CCAL      | CALL calendar
-LEAP      | LEAP calendar
 OPTPOS    | Options open positions
 SPLIT     | Record a stock split (e.g., SPLIT AAPL 4)
 RC        | Roll/Close scanner: short PUT & vertical spreads with ≥50% profit or ≤21 DTE
