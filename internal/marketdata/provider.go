@@ -2,7 +2,6 @@ package mktdata
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -17,8 +16,6 @@ import (
 type ProviderStatus struct {
 	DesiredSymbols []string
 	AppliedSymbols []string
-	DesiredOptions []c.Option
-	AppliedOptions []c.Option
 	Generation     int
 	Pending        bool
 	LastError      error
@@ -28,9 +25,7 @@ type providerEvent struct {
 	source     c.QuoteSource
 	generation int
 	symbols    []string
-	options    []c.Option
 	setSymbols bool
-	setOptions bool
 	started    bool
 	startup    bool
 	quotes     []c.QuoteUpdate
@@ -51,13 +46,10 @@ type providerRuntime struct {
 	visible            []string
 	appliedVisible     []string
 	applied            []string
-	desiredOptions     []c.Option
-	appliedOptions     []c.Option
 	seeds              []seedTarget
 	needsSnapshot      bool
 	startNeeded        bool
 	started            bool
-	startup            bool
 	generation         int
 	nextGen            int
 	lastErr            error
@@ -109,20 +101,9 @@ func (p *providerRuntime) setVisible(symbols []string) {
 	}
 }
 
-func (p *providerRuntime) setDesiredOptions(options []c.Option) {
-	p.mu.Lock()
-	changed := !slices.Equal(p.desiredOptions, options)
-	p.desiredOptions = slices.Clone(options)
-	p.mu.Unlock()
-	if changed {
-		p.signal()
-	}
-}
-
 func (p *providerRuntime) start() {
 	p.mu.Lock()
 	p.startNeeded = true
-	p.startup = true
 	p.needsSnapshot = true
 	p.mu.Unlock()
 	p.signal()
@@ -133,9 +114,8 @@ func (p *providerRuntime) status() ProviderStatus {
 	defer p.mu.Unlock()
 	return ProviderStatus{
 		DesiredSymbols: slices.Clone(p.desired), AppliedSymbols: slices.Clone(p.applied),
-		DesiredOptions: slices.Clone(p.desiredOptions), AppliedOptions: slices.Clone(p.appliedOptions),
 		Generation: p.generation,
-		Pending:    p.startNeeded && !p.started || p.needsSnapshot || !slices.Equal(p.desired, p.applied) || !slices.Equal(p.desiredOptions, p.appliedOptions) || p.desiredPeriodicSet && (!p.appliedPeriodicSet || !slices.Equal(p.desiredPeriodic, p.appliedPeriodic)) || p.lastErr != nil || !slices.Equal(p.visible, p.appliedVisible),
+		Pending:    p.startNeeded && !p.started || p.needsSnapshot || !slices.Equal(p.desired, p.applied) || p.desiredPeriodicSet && (!p.appliedPeriodicSet || !slices.Equal(p.desiredPeriodic, p.appliedPeriodic)) || p.lastErr != nil || !slices.Equal(p.visible, p.appliedVisible),
 		LastError:  p.lastErr,
 	}
 }
@@ -157,27 +137,24 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 			symbols := slices.Clone(p.desired)
 			periodic := slices.Clone(p.desiredPeriodic)
 			periodicSet := p.desiredPeriodicSet
-			options := slices.Clone(p.desiredOptions)
 			visible := slices.Clone(p.visible)
 			setVisible := !slices.Equal(visible, p.appliedVisible)
 			appliedCount := len(p.applied)
 			setSymbols := !slices.Equal(symbols, p.applied)
 			setPeriodic := periodicSet && (!p.appliedPeriodicSet || !slices.Equal(periodic, p.appliedPeriodic))
-			setOptions := !slices.Equal(options, p.appliedOptions)
 			start := p.startNeeded && !p.started
 			snapshot := p.needsSnapshot || setSymbols || start
 			seeds := slices.Clone(p.seeds)
-			startup := p.startup
 			generation := p.generation
 			if setSymbols {
 				p.nextGen++
 				generation = p.nextGen
 			}
 			p.mu.Unlock()
-			if !setSymbols && !setPeriodic && !setOptions && !setVisible && !start && !snapshot {
+			if !setSymbols && !setPeriodic && !setVisible && !start && !snapshot {
 				break
 			}
-			event := providerEvent{source: source, generation: generation, symbols: symbols, options: options, seeds: seeds, startup: startup}
+			event := providerEvent{source: source, generation: generation, symbols: symbols, seeds: seeds, startup: start}
 			visibleApplied := false
 			if setVisible {
 				if err := p.feed.(mktfeed.VisibilityFeed).SetVisibleSymbols(ctx, visible); err != nil {
@@ -228,16 +205,6 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 					event.stage, event.err = "read snapshot", err
 				}
 			}
-			if event.err == nil && setOptions {
-				optionFeed, ok := p.feed.(mktfeed.OptionFeed)
-				if !ok {
-					event.stage, event.err = "set options", errors.New("option subscriptions not implemented")
-				} else if err := optionFeed.SetOptions(ctx, options); err != nil {
-					event.stage, event.err = "set options", err
-				} else {
-					event.setOptions = true
-				}
-			}
 			p.mu.Lock()
 			if visibleApplied {
 				p.appliedVisible = slices.Clone(visible)
@@ -248,16 +215,12 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 			if event.started {
 				p.started = true
 			}
-			if event.setOptions {
-				p.appliedOptions = slices.Clone(options)
-			}
 			if event.err == nil {
 				p.lastErr, p.backoff = nil, 0
 				if len(p.seeds) >= len(seeds) {
 					p.seeds = p.seeds[len(seeds):]
 				}
 				p.needsSnapshot = len(p.seeds) > 0 || !slices.Equal(p.desired, symbols)
-				p.startup = false
 			} else {
 				p.lastErr = fmt.Errorf("%s %s: %w", source, event.stage, event.err)
 				if p.backoff == 0 {
@@ -273,7 +236,7 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 			case <-ctx.Done():
 				return
 			}
-			slog.Debug("Market-data reconciliation completed", "source", source, "generation", generation, "startup", startup, "desired_count", len(symbols), "quote_count", len(event.quotes), "seed_targets", len(seeds), "stage", event.stage, "error", event.err)
+			slog.Debug("Market-data reconciliation completed", "source", source, "generation", generation, "startup", start, "desired_count", len(symbols), "quote_count", len(event.quotes), "seed_targets", len(seeds), "stage", event.stage, "error", event.err)
 			if event.err != nil {
 				timer := time.NewTimer(backoff)
 				select {
@@ -338,7 +301,7 @@ func (o *Service) handleProviderEvent(event providerEvent) {
 		}
 	}
 	if event.err != nil {
-		if event.startup && o.state == lifecycleStarting {
+		if event.startup && o.state == lifecycleStarting && o.startingFeeds[event.source] {
 			o.startErrors = append(o.startErrors, fmt.Errorf("%s %s market-data feed: %w", event.stage, event.source, event.err))
 		} else {
 			slog.Error("Market-data provider reconciliation failed", "source", event.source, "stage", event.stage, "error", event.err)
@@ -348,8 +311,8 @@ func (o *Service) handleProviderEvent(event providerEvent) {
 			o.handleQuoteTo(event.source, quote, event.seeds)
 		}
 	}
-	if event.startup && o.state == lifecycleStarting {
-		o.startRemaining--
+	if event.startup && o.state == lifecycleStarting && o.startingFeeds[event.source] {
+		delete(o.startingFeeds, event.source)
 		o.completeStart()
 	}
 }

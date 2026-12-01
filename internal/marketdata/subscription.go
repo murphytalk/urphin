@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"slices"
-	"strings"
-	"time"
 
 	c "github.com/murphytalk/urphin/internal"
 	"github.com/murphytalk/urphin/internal/marketdata/mktfeed"
@@ -102,33 +99,6 @@ func (s *Subscription) removeLocked() {
 	}
 }
 
-type OptionSubscription struct {
-	service *Service
-	options map[c.Option]struct{}
-	updates chan c.OptionQuote
-	closed  bool // guarded by service.mu
-}
-
-func (s *OptionSubscription) Updates() <-chan c.OptionQuote { return s.updates }
-
-func (s *OptionSubscription) Close() {
-	s.service.mu.Lock()
-	defer s.service.mu.Unlock()
-	if s.closed {
-		return
-	}
-	s.closed = true
-	delete(s.service.optionSubscribers, s)
-	close(s.updates)
-	union := s.service.optionUnionSet()
-	for option := range s.options {
-		if _, remains := union[option]; !remains {
-			delete(s.service.coveredOptions, option)
-		}
-	}
-	s.service.reconcileOptions()
-}
-
 func (m *Service) Subscribe(symbols []string) (*Subscription, error) {
 	return m.SubscribeWithVisibility(symbols, nil)
 }
@@ -182,26 +152,6 @@ func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) 
 	return sub, nil
 }
 
-func (m *Service) SubscribeOption(options []c.Option) (*OptionSubscription, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.state == lifecycleStopping || m.state == lifecycleStopped {
-		return nil, errors.New("market data service is stopped")
-	}
-	members := make(map[c.Option]struct{}, len(options))
-	for _, option := range options {
-		normalized, err := normalizeOption(option)
-		if err != nil {
-			return nil, err
-		}
-		members[normalized] = struct{}{}
-	}
-	sub := &OptionSubscription{service: m, options: members, updates: make(chan c.OptionQuote, subscriptionChannelSize)}
-	m.optionSubscribers[sub] = struct{}{}
-	m.reconcileOptions()
-	return sub, nil
-}
-
 func (m *Service) reconcileSymbols() { m.reconcileSymbolsFor(nil) }
 
 // reconcileSymbolsFor runs with service.mu held.
@@ -233,154 +183,6 @@ func (m *Service) reconcileSymbolsFor(sub *Subscription) {
 			m.feeds[source].setDesiredPeriodic(periodic)
 		}
 	}
-}
-
-func (m *Service) reconcileOptions() {
-	if m.state != lifecycleStarting && m.state != lifecycleRunning {
-		return
-	}
-	options := m.optionUnion()
-	uncovered := make([]c.Option, 0, len(options))
-	for _, option := range options {
-		if _, covered := m.coveredOptions[option]; !covered {
-			uncovered = append(uncovered, option)
-		}
-	}
-	if m.optionProvider == c.QuoteSourceYahoo {
-		if yahoo := m.feeds[c.QuoteSourceYahoo]; yahoo != nil {
-			yahoo.setDesiredOptions(uncovered)
-		}
-		return
-	}
-	if provider := m.feeds[m.optionProvider]; provider != nil {
-		provider.setDesiredOptions(options)
-	}
-	if yahoo := m.feeds[c.QuoteSourceYahoo]; yahoo != nil {
-		yahoo.setDesiredOptions(uncovered)
-	}
-}
-
-func (o *Service) optionUnion() []c.Option {
-	unique := make(map[c.Option]struct{})
-	for sub := range o.optionSubscribers {
-		for option := range sub.options {
-			unique[option] = struct{}{}
-		}
-	}
-	options := make([]c.Option, 0, len(unique))
-	for option := range unique {
-		options = append(options, option)
-	}
-	slices.SortFunc(options, func(a, b c.Option) int {
-		if a.Ticker < b.Ticker {
-			return -1
-		}
-		if a.Ticker > b.Ticker {
-			return 1
-		}
-		if a.Expiry < b.Expiry {
-			return -1
-		}
-		if a.Expiry > b.Expiry {
-			return 1
-		}
-		if a.CP < b.CP {
-			return -1
-		}
-		if a.CP > b.CP {
-			return 1
-		}
-		if a.Strike < b.Strike {
-			return -1
-		}
-		if a.Strike > b.Strike {
-			return 1
-		}
-		return 0
-	})
-	return options
-}
-
-func normalizeOption(option c.Option) (c.Option, error) {
-	option.Ticker = strings.ToUpper(strings.TrimSpace(option.Ticker))
-	if option.Ticker == "" {
-		return c.Option{}, errors.New("option ticker is required")
-	}
-	expiry := strings.TrimSpace(option.Expiry)
-	expiration, err := time.Parse("2006-01-02", expiry)
-	if err != nil || expiration.Format("2006-01-02") != expiry {
-		return c.Option{}, fmt.Errorf("invalid option expiration %q: use YYYY-MM-DD", option.Expiry)
-	}
-	option.Expiry = expiry
-	if option.Strike <= 0 || math.IsNaN(option.Strike) || math.IsInf(option.Strike, 0) {
-		return c.Option{}, fmt.Errorf("invalid option strike %v", option.Strike)
-	}
-	switch strings.ToUpper(strings.TrimSpace(option.CP)) {
-	case "C", "CALL":
-		option.CP = "C"
-	case "P", "PUT":
-		option.CP = "P"
-	default:
-		return c.Option{}, fmt.Errorf("invalid option type %q: use C, P, CALL, or PUT", option.CP)
-	}
-	return option, nil
-}
-
-func (o *Service) handleOptionQuote(update c.OptionQuote) {
-	option, err := normalizeOption(update.Option)
-	if err != nil || !validOptionPrice(update.BidPrice) && !validOptionPrice(update.AskPrice) && !validOptionPrice(update.LastPrice) {
-		return
-	}
-	update.Option = option
-	firstHandoff := false
-	if _, covered := o.coveredOptions[option]; covered && (update.QuoteSource == c.QuoteSourceYahoo || update.QuoteSource == "") {
-		return
-	}
-	if update.QuoteSource == c.QuoteSourceYahoo {
-		if _, covered := o.coveredOptions[option]; covered {
-			return
-		}
-	} else if update.QuoteSource != "" && o.feeds[update.QuoteSource] != nil {
-		if _, demanded := o.optionUnionSet()[option]; demanded {
-			if _, covered := o.coveredOptions[option]; !covered {
-				o.coveredOptions[option] = struct{}{}
-				firstHandoff = true
-				slog.Info("Yahoo option fallback disabled after live price", "option", option, "source", update.QuoteSource)
-				o.reconcileOptions()
-			}
-		}
-	}
-	o.priceMu.Lock()
-	if previous, exists := o.optionPrices[option]; exists && !firstHandoff {
-		if !validOptionPrice(update.LastPrice) {
-			update.LastPrice = previous.LastPrice
-		}
-	}
-	o.optionPrices[option] = update
-	o.priceMu.Unlock()
-	for sub := range o.optionSubscribers {
-		if _, subscribed := sub.options[option]; !subscribed {
-			continue
-		}
-		select {
-		case sub.updates <- update:
-		default:
-		}
-	}
-}
-
-func (o *Service) optionUnionSet() map[c.Option]struct{} {
-	union := make(map[c.Option]struct{})
-	for sub := range o.optionSubscribers {
-		for option := range sub.options {
-			union[option] = struct{}{}
-		}
-	}
-	return union
-}
-
-func validOptionPrice(price float64) bool {
-	return price > 0 && !math.IsNaN(price) && !math.IsInf(price, 0)
 }
 
 func (o *Service) snapshot() *ownerSnapshot {

@@ -31,11 +31,6 @@ type VisibilityFeed interface {
 	SetVisibleSymbols(context.Context, []string) error
 }
 
-type OptionFeed interface {
-	SetOptions(context.Context, []c.Option) error
-	SetOptionQuotes(chan<- c.OptionQuote)
-}
-
 // Capability is optional; feeds without it retain unrestricted routing for ordinary symbols.
 type Capability interface {
 	SupportsCurrency(string) bool

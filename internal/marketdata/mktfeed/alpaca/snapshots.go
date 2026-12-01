@@ -21,15 +21,18 @@ type snapshotClient interface {
 type alpacaSnapshotClient struct{ credentials c.KeySecretCfg }
 
 func (client alpacaSnapshotClient) GetSnapshots(ctx context.Context, symbols []string, request marketdata.GetSnapshotRequest) (map[string]*marketdata.Snapshot, error) {
-	api := marketdata.NewClient(marketdata.ClientOpts{
-		APIKey:     client.credentials.Key,
-		APISecret:  client.credentials.Secret,
-		Feed:       marketdata.IEX,
+	return NewSnapshotClient(ctx, client.credentials, marketdata.IEX).GetSnapshots(symbols, request)
+}
+
+func NewSnapshotClient(ctx context.Context, credentials c.KeySecretCfg, feed marketdata.Feed) *marketdata.Client {
+	return marketdata.NewClient(marketdata.ClientOpts{
+		APIKey:     credentials.Key,
+		APISecret:  credentials.Secret,
+		Feed:       feed,
 		RetryLimit: 1,
 		RetryDelay: 100 * time.Millisecond,
 		HTTPClient: &http.Client{Timeout: 10 * time.Second, Transport: contextRoundTripper{ctx: ctx, base: http.DefaultTransport}},
 	})
-	return api.GetSnapshots(symbols, request)
 }
 
 // GetPrices fetches one batch of Alpaca snapshots without starting a stream.

@@ -274,15 +274,14 @@ func TestCommandFailurePostsSanitizedPopup(t *testing.T) {
 	}
 }
 
-func TestLargePropResultRemainsScrollableWithShortPopup(t *testing.T) {
+func TestLargePropResultRemainsScrollable(t *testing.T) {
 	m := uiTestModel(t, nil, nil)
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
 	ctx, cancel := context.WithCancel(m.ctx)
 	defer cancel()
 	m.commandInvocation = &commandInvocation{id: 4, line: "PROP TICKER AAPL", name: "PROP", ctx: ctx, cancel: cancel}
 	content := "{\"payload\":\"" + strings.Repeat("x", 2000) + "\"}"
-	cmd := uiTestUpdate(t, m, commandResultMsg{id: 4, line: "PROP TICKER AAPL", name: "PROP", content: content})
-	uiTestRunCommand(t, m, cmd)
+	uiTestUpdate(t, m, commandResultMsg{id: 4, line: "PROP TICKER AAPL", name: "PROP", content: content})
 	if !m.result.Active() || !strings.Contains(m.result.View(), "payload") {
 		t.Fatal("large PROP JSON was not retained in result view")
 	}

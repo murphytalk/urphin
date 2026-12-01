@@ -56,7 +56,7 @@ type AppCfg struct {
 	MarketMoveDailyCapPercent *float64    `yaml:"market-move-daily-cap-percent"`
 	MarketMoveCurve           string      `yaml:"market-move-curve"`
 	WebPort                   int         `yaml:"web-port"`
-	OptionMktDataFeed         QuoteSource `yaml:"option-mkt-data-feed"`
+	//EXT_APP_CFG1
 }
 
 type Settings struct {
@@ -89,8 +89,8 @@ type Config struct {
 	App      AppCfg            `yaml:"app"`
 	Postgres map[string]string `yaml:"postgres"`
 	Alpaca   KeySecretCfg      `yaml:"alpaca"`
-	Schwab   KeySecretCfg      `yaml:"schwab"`
-	Longport KeySecretCfg      `yaml:"longport"`
+	//EXT_CFG1
+	//EXT_CFG2
 }
 
 type CurrencyRates map[string]CurrencyRate
@@ -220,21 +220,6 @@ type QuoteUpdate struct {
 	Meta          Meta
 	Generation    int
 	Revision      int64
-}
-
-type Option struct {
-	Ticker string
-	Expiry string //YYYY-MM-DD
-	Strike float64
-	CP     string // "C" or "P"
-}
-
-type OptionQuote struct {
-	Option
-	BidPrice    float64
-	AskPrice    float64
-	LastPrice   float64
-	QuoteSource QuoteSource
 }
 
 // NewQuoteUpdate copies quote data and gives the transport its own price object.

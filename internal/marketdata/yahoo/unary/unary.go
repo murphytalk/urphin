@@ -123,7 +123,8 @@ func (u *UnaryAPI) CloseIdleConnections() {
 	}
 }
 
-func (u *UnaryAPI) requestContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// RequestContext bounds a group of Yahoo requests by the client timeout.
+func (u *UnaryAPI) RequestContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -216,7 +217,7 @@ func (u *UnaryAPI) GetAssetQuotes(ctx context.Context, symbols []string) ([]c.As
 	if len(symbols) == 0 {
 		return []c.AssetQuote{}, make(map[string]*c.AssetQuote), nil
 	}
-	ctx, cancel := u.requestContext(ctx)
+	ctx, cancel := u.RequestContext(ctx)
 	defer cancel()
 	updates, err := u.owner.getAssetQuotes(ctx, append([]string(nil), symbols...))
 	if err != nil {
@@ -243,16 +244,9 @@ func (u *UnaryAPI) GetAssetQuotes(ctx context.Context, symbols []string) ([]c.As
 	return quotes, quotesBySymbol, nil
 }
 
-// GetOptionLastPrice returns Yahoo's last-traded price for one option contract.
-func (u *UnaryAPI) GetOptionLastPrice(ctx context.Context, ticker, optionType, expiration string, strike float64) (OptionPriceSnapshot, error) {
-	ctx, cancel := u.requestContext(ctx)
-	defer cancel()
-	return u.owner.getOptionLastPrice(ctx, ticker, optionType, expiration, strike)
-}
-
 // GetRegularMarketPrices returns the regular-session price and its previous close.
 func (u *UnaryAPI) GetRegularMarketPrices(ctx context.Context, ticker string) (c.QuotePrice, error) {
-	ctx, cancel := u.requestContext(ctx)
+	ctx, cancel := u.RequestContext(ctx)
 	defer cancel()
 	result, err := u.owner.getQuotes(ctx, []string{ticker}, []string{"regularMarketPrice", "regularMarketPreviousClose"})
 	if err != nil {
@@ -290,7 +284,7 @@ func (u *UnaryAPI) GetCurrencyRates(ctx context.Context, fromCurrencies []string
 	if len(fromCurrencies) == 0 {
 		return c.CurrencyRates{}, nil
 	}
-	ctx, cancel := u.requestContext(ctx)
+	ctx, cancel := u.RequestContext(ctx)
 	defer cancel()
 	return u.owner.getCurrencyRates(ctx, append([]string(nil), fromCurrencies...), toCurrency)
 }
@@ -380,6 +374,19 @@ func (u *requestOwner) getQuotes(ctx context.Context, symbols []string, fields [
 		return Response{}, fmt.Errorf("Yahoo API returned an error: %v", result.QuoteResponse.Error)
 	}
 	return result, nil
+}
+
+// GetJSON uses the shared Yahoo session to read a path on the configured host.
+func (u *UnaryAPI) GetJSON(ctx context.Context, path string, query url.Values, result any) error {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return errors.New("Yahoo request requires a path on the configured host")
+	}
+	if u.owner.randomMktData {
+		return errors.New("Yahoo network requests are unavailable in random market-data mode")
+	}
+	ctx, cancel := u.RequestContext(ctx)
+	defer cancel()
+	return u.owner.getJSON(ctx, path, query, result)
 }
 
 func (u *requestOwner) getJSON(ctx context.Context, path string, query url.Values, result any) error {

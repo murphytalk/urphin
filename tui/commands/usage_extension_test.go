@@ -9,7 +9,7 @@ import (
 
 func TestExtensionUsage(t *testing.T) {
 	for name, want := range map[string]string{
-		"AOTX":   "AOTX <broker> <side> <date> <ticker> <cp> <edate> <sprice> <price> <shares> <fee>",
+		"OPT":    "OPT <ticker> [<broker>]",
 		"OPTP":   "OPTP <ticker> [<date> [<filter>] | <filter>]",
 		"OPTPOS": "OPTPOS [O <open_date1> [O <open_date2>] | E <exp_date1> [E <exp_date2>] | <cp> | <broker> | <ticker>]...",
 		"ELW":    "ELW [<is_closed>]",
@@ -49,7 +49,7 @@ func TestLEAPDispatch(t *testing.T) {
 }
 
 func TestExtensionCmdHelp(t *testing.T) {
-	if got := CmdHelp("AOTX"); got != "Add an option transaction" {
+	if got := CmdHelp("OPT"); got != "Show open option strategy chain trades" {
 		t.Fatalf("extension command help = %q", got)
 	}
 	if got := CmdHelp("ELW"); got != "List options that expired Monday through Saturday of the previous week. CLOSED lists trades manually closed in that interval." {
