@@ -21,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lucasb-eyer/go-colorful"
 	"github.com/murphytalk/urphin/data/backend"
 	internalutil "github.com/murphytalk/urphin/internal/util"
 	"github.com/murphytalk/urphin/shared/fin"
@@ -215,15 +214,6 @@ type dashboardTicker struct {
 	MarketValues, ProfitValues           []fin.DashboardCurrencyValue
 }
 
-func luminance(hex string) float64 {
-	c, err := colorful.Hex(hex)
-	if err != nil {
-		return 0
-	}
-	_, y, _ := c.Xyz()
-	return y
-}
-
 const allScope = "__all"
 const listPrefix = "list:"
 
@@ -279,14 +269,8 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 			costPercent = sector.CostReturn
 		}
 		costFill := s.market.ColorDaily(costPercent, "#263342")
-		textColor := "#ffffff"
-		if luminance(fill) > 0.179 {
-			textColor = "#000000"
-		}
-		costTextColor := "#ffffff"
-		if luminance(costFill) > 0.179 {
-			costTextColor = "#000000"
-		}
+		textColor := s.market.TextColorDaily(percent)
+		costTextColor := s.market.TextColorDaily(costPercent)
 		sectors = append(sectors, dashboardSector{DashboardSector: sector, Color: fill, TextColor: textColor, CostColor: costFill, CostTextColor: costTextColor})
 	}
 	neutral := s.market.ColorDaily(math.NaN(), "#263342")
@@ -330,13 +314,8 @@ func (s *Service) renderSnapshot(snapshot portfolio.Snapshot, scope string) (vie
 				}
 				color := s.market.ColorDaily(dailyColorChange, "#263342")
 				costColor := s.market.ColorDaily(costReturn, "#263342")
-				textColor, costTextColor := "#ffffff", "#ffffff"
-				if luminance(color) > 0.179 {
-					textColor = "#000000"
-				}
-				if luminance(costColor) > 0.179 {
-					costTextColor = "#000000"
-				}
+				textColor := s.market.TextColorDaily(dailyColorChange)
+				costTextColor := s.market.TextColorDaily(costReturn)
 				dailyLabel := "Unavailable"
 				if row.DayChangeAvailable {
 					dailyLabel = fmt.Sprintf("%.2f%%", dailyChange)

@@ -95,8 +95,8 @@
       const maxChars = Math.max(8, Math.floor((item.x1 - item.x0 - 18) / 7));
       const valueName = item.data[nameKey];
       const name = valueName.length > maxChars ? `${valueName.slice(0, maxChars - 1)}…` : valueName;
-      group.append('text').attr('class', 'sector-label text-[12px] font-[650] pointer-events-none').attr('fill', item.data.text_color || '#fff').attr('x', 12).attr('y', 24).text(name);
       const textColor = sectorMetric === 'cost' ? item.data.cost_text_color : item.data.text_color;
+      group.append('text').attr('class', 'sector-label text-[12px] font-[650] pointer-events-none').attr('fill', textColor || '#fff').attr('x', 12).attr('y', 24).text(name);
       valueLines(item).slice(0, Math.max(1, Math.floor((item.y1 - item.y0 - 34) / 14))).forEach((line, index) => {
         group.append('text').attr('class', 'sector-subtitle text-[10px] tabular-nums pointer-events-none').attr('fill', textColor || '#fff').attr('x', 12).attr('y', 43 + index * 14).text(line);
       });

@@ -112,6 +112,15 @@ func (r Resolver) ColorDaily(percent float64, neutral string) string {
 	return r.color(percent, neutral, r.dailyCap)
 }
 
+// TextColorDaily uses the daily scale, from white for losses to black for gains.
+func (r Resolver) TextColorDaily(percent float64) string {
+	if math.IsNaN(percent) || math.IsInf(percent, 0) || math.Abs(percent) <= DeadZone {
+		return "#ffffff"
+	}
+	shade := int(math.Round(127.5 * (1 - math.Copysign(intensity(percent, r.dailyCap, r.curve), percent))))
+	return fmt.Sprintf("#%02x%02x%02x", shade, shade, shade)
+}
+
 func (r Resolver) ColorValue(percent float64, neutral string) string {
 	return r.color(percent, neutral, r.valueCap)
 }
