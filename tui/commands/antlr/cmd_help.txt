@@ -1,7 +1,6 @@
 DTX       | Show stock transactions since date
 TX        | Show stock transactions
 FXTX      | Show FX transactions
-AOTX      | Add an option transaction
 ATX       | Add a stock transaction
 TRANS     | Transfer stock positions from broker1 to broker2
 POS       | Show stock positions
