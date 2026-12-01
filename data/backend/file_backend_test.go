@@ -62,6 +62,30 @@ watchlist:
 	}
 }
 
+func TestFileBackendAppliesSplitAcrossBrokers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "splits.yaml")
+	content := `tx:
+  Stock:
+    USD:
+      - BK1,IBM,2020-09-01 10:00:00,BUY,100,10
+      - BK2,IBM,2020-09-01 10:00:00,BUY,100,6
+      - ABC,IBM,2020-09-02 10:00:00,SPLIT,2,0
+`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := NewFileBackend(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for broker, shares := range map[string]float64{"BK1": 20, "BK2": 12, "": 32} {
+		position, err := db.CalculatePositionAndVWAP(context.Background(), &broker, "IBM")
+		if err != nil || position.Pos.Shares != shares || position.Pos.VWAP != 50 || position.Pos.Liquidated != -50*shares {
+			t.Errorf("broker %q: %+v, %v", broker, position.Pos, err)
+		}
+	}
+}
+
 func TestFileBackendReportAssetClassesAndInclusiveCutoff(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reports.yaml")
 	content := `tx:

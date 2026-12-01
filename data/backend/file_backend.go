@@ -248,7 +248,7 @@ func (b *FileBackend) CalculatePositionAndVWAP(ctx context.Context, broker *stri
 			return PositionWithAssetRatio{}, err
 		}
 		tx := transaction.Tx
-		if tx.Ticker != symbol || broker != nil && tx.Broker != *broker {
+		if tx.Ticker != symbol || broker != nil && *broker != "" && tx.Broker != *broker && tx.Side != SideSplit {
 			continue
 		}
 		if currency != "" && currency != tx.Ccy {

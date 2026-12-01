@@ -18,16 +18,21 @@ import (
 )
 
 type AtxCmd struct{}
+type SplitCmd struct{}
 type PropCmd struct{}
 type TransCmd struct{}
 
 var propSegmentPattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 func (*AtxCmd) Name() string   { return "ATX" }
+func (*SplitCmd) Name() string { return "SPLIT" }
 func (*PropCmd) Name() string  { return "PROP" }
 func (*TransCmd) Name() string { return "TRANS" }
 
 func (*AtxCmd) TUIRequirements() registry.TUIRequirements {
+	return registry.TUIRequirements{SkipLoadingView: true}
+}
+func (*SplitCmd) TUIRequirements() registry.TUIRequirements {
 	return registry.TUIRequirements{SkipLoadingView: true}
 }
 func (*PropCmd) TUIRequirements() registry.TUIRequirements {
@@ -43,6 +48,16 @@ func (cmd *AtxCmd) ExecuteMutationTUI(ctx context.Context, app *setup.AppCtx, ar
 	if err == nil && strings.HasPrefix(content, "ATX added ") {
 		result.FollowupName = "TX"
 		result.FollowupArgs = map[string]string{"broker": args["broker"], "ticker": args["ticker"]}
+	}
+	return result, err
+}
+
+func (cmd *SplitCmd) ExecuteMutationTUI(ctx context.Context, app *setup.AppCtx, args map[string]string) (TUIResult, error) {
+	content, err := cmd.Execute(ctx, app, args, false)
+	result := TUIResult{Content: content}
+	if err == nil && strings.HasPrefix(content, "SPLIT added ") {
+		result.FollowupName = "TX"
+		result.FollowupArgs = map[string]string{"ticker": args["ticker"]}
 	}
 	return result, err
 }
@@ -111,6 +126,41 @@ func (*AtxCmd) Execute(ctx context.Context, app *setup.AppCtx, args map[string]s
 		return "ATX duplicate: matching daily trade already exists", nil
 	}
 	return fmt.Sprintf("ATX added %s %s %s (tx_id %d)", side, args["shares"], args["ticker"], result.ID), nil
+}
+
+func (*SplitCmd) Execute(ctx context.Context, app *setup.AppCtx, args map[string]string, jsonOutput bool) (string, error) {
+	if jsonOutput {
+		return "", errors.New("SPLIT mutation is not available in one-shot JSON mode")
+	}
+	if err := onlyArgs(args, "ticker", "split_ratio"); err != nil {
+		return "", err
+	}
+	ticker := strings.TrimSpace(args["ticker"])
+	if ticker == "" {
+		return "", errors.New("SPLIT requires a ticker")
+	}
+	ratio, err := realNumber(args["split_ratio"])
+	if err != nil || ratio <= 0 || float32(ratio) == 0 {
+		return "", errors.New("SPLIT ratio must be positive and representable as PostgreSQL REAL")
+	}
+	if app == nil || app.Db == nil {
+		return "", errors.New("SPLIT requires a data backend")
+	}
+	writer, ok := app.Db.(databackend.TradeWriter)
+	if !ok {
+		return "", errors.New("SPLIT is unsupported by this data backend")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	result, err := writer.AddTrade(ctx, databackend.Tx{Broker: "ABC", Ccy: "USD", Ticker: ticker, Timestamp: time.Now(), Price: ratio, Side: databackend.SideSplit})
+	if err != nil {
+		return "", err
+	}
+	if result.Duplicate {
+		return "SPLIT duplicate: matching daily trade already exists", nil
+	}
+	return fmt.Sprintf("SPLIT added %s %.8g (tx_id %d)", ticker, ratio, result.ID), nil
 }
 
 func (*PropCmd) Execute(ctx context.Context, app *setup.AppCtx, args map[string]string, jsonOutput bool) (string, error) {
