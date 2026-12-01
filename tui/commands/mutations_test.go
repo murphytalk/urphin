@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -87,6 +88,9 @@ func TestReadOnlyBackendRejectsAllMutations(t *testing.T) {
 		{"TRANS", func() (string, error) {
 			return (&TransCmd{}).Execute(context.Background(), app, map[string]string{"ticker": "AAPL", "date": "20260101", "broker": "IB", "broker2": "IB2"}, false)
 		}},
+		{"SPLIT", func() (string, error) {
+			return RunCmd(context.Background(), app, "SPLIT", map[string]string{"ticker": "AAPL", "split_ratio": "2"}, false)
+		}},
 	} {
 		_, err := test.run()
 		if err == nil || !strings.Contains(err.Error(), "unsupported by this data backend") {
@@ -96,6 +100,44 @@ func TestReadOnlyBackendRejectsAllMutations(t *testing.T) {
 	rows, err := backend.GetEquityTx(context.Background(), nil, nil, nil, nil, nil)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("read-only backend changed after rejected writes: %v, %v", rows, err)
+	}
+}
+
+func TestSplitDispatch(t *testing.T) {
+	name, args, err := Parse("SPLIT AAPL 0.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	db := &mutationBackend{result: databackend.TradeResult{ID: 123}}
+	app := &setup.AppCtx{Db: db}
+	if _, err := RunCmd(ctx, app, name, args, true); err == nil || db.trade.Ticker != "" {
+		t.Fatalf("one-shot SPLIT: %v, wrote %+v", err, db.trade)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := RunTUI(canceled, app, name, args); !errors.Is(err, context.Canceled) || db.trade.Ticker != "" {
+		t.Fatalf("canceled SPLIT: %v, wrote %+v", err, db.trade)
+	}
+	for _, ratio := range []string{"0", "-0.5", "1e-100", "NaN", "Inf", "1e100"} {
+		bad := map[string]string{"ticker": "AAPL", "split_ratio": ratio}
+		if _, err := RunCmd(ctx, app, name, bad, false); err == nil || db.trade.Ticker != "" {
+			t.Errorf("ratio %q: %v, wrote %+v", ratio, err, db.trade)
+		}
+	}
+	before := time.Now()
+	result, err := RunTUI(ctx, app, name, args)
+	if err != nil || result.FollowupName != "TX" || result.FollowupArgs["ticker"] != "AAPL" {
+		t.Fatalf("SPLIT follow-up: %+v, %v", result, err)
+	}
+	if tx := db.trade; tx.Broker != "ABC" || tx.Ticker != "AAPL" || tx.Side != databackend.SideSplit ||
+		tx.Price != 0.5 || tx.Shares != 0 || tx.Fee != 0 || tx.Timestamp.Before(before) || tx.Timestamp.After(time.Now()) {
+		t.Fatalf("reverse split wrote %+v", tx)
+	}
+	db.result.Duplicate = true
+	result, err = RunTUI(ctx, app, name, args)
+	if err != nil || result.FollowupName != "" || !strings.Contains(result.Content, "duplicate") {
+		t.Fatalf("duplicate SPLIT: %+v, %v", result, err)
 	}
 }
 
