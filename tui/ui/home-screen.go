@@ -46,8 +46,6 @@ import (
 type Model struct {
 	ctx                    context.Context
 	app                    setup.AppCtx
-	fxPairs                []string
-	indexes                []string
 	snapshot               portfolio.Snapshot
 	portfolio              *portfolio.Service
 	changed                <-chan struct{}
@@ -150,19 +148,6 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 			return nil, err
 		}
 	}
-	fxPairs := make([]string, 0, len(fxPairConfigs))
-	fxPairSet := make(map[string]struct{}, len(fxPairConfigs))
-	for _, pair := range fxPairConfigs {
-		from, to, ok := c.ParseCurrencyPair(pair)
-		if !ok {
-			continue
-		}
-		symbol := from + to
-		if _, exists := fxPairSet[symbol]; !exists {
-			fxPairs = append(fxPairs, symbol)
-			fxPairSet[symbol] = struct{}{}
-		}
-	}
 	selected := 0
 	for i, list := range lists {
 		if list.Name == app.Settings.SelectedWatchlist {
@@ -176,9 +161,9 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	}
 	marketStyles := theme.BuildMarketStyles(app.Styles, marketResolver, true, false)
 	m := &Model{
-		ctx: ctx, app: app, snapshot: snapshot, portfolio: service, changed: changed, fxPairs: fxPairs, indexes: snapshot.Indexes, selected: selected,
+		ctx: ctx, app: app, snapshot: snapshot, portfolio: service, changed: changed, selected: selected,
 		alert:    bubbleup.NewAlertModel(56, false, 6*time.Second).WithUnicodePrefix().WithAllowEscToClose().WithPosition(bubbleup.BottomRightPosition),
-		viewport: viewport.New(), summary: summary.NewModel(marketStyles, fxPairs, snapshot.Indexes), result: cmdview.NewModel(app.Styles),
+		viewport: viewport.New(), summary: summary.NewModel(marketStyles, snapshot.FXPairs, snapshot.Indexes), result: cmdview.NewModel(app.Styles),
 		marketResolver: marketResolver, terminalDark: true,
 		watchlist: watchlist.NewModel(watchlist.Config{
 			Sort: app.Settings.Sort, Separate: app.Settings.Separate, ShowPositions: app.Settings.ShowPositions,
@@ -234,7 +219,7 @@ func Run(ctx context.Context, app setup.AppCtx, marketData mktdata.MktData) (err
 	if marketData == nil {
 		return errors.New("UI requires market data")
 	}
-	m.startPortfolio(marketData)
+	m.startPortfolio()
 	if home, homeErr := os.UserHomeDir(); homeErr == nil {
 		m.commandHistory = textinput.NewFileHistory(filepath.Join(home, ".urphin", "history.log"), slog.Default())
 	} else {
@@ -249,9 +234,9 @@ func Run(ctx context.Context, app setup.AppCtx, marketData mktdata.MktData) (err
 	return err
 }
 
-func (m *Model) startPortfolio(feed mktdata.MktData) {
+func (m *Model) startPortfolio() {
 	m.portfolioReady = true
-	if err := m.portfolio.Start(feed); err != nil {
+	if err := m.portfolio.Start(m.app.MktData); err != nil {
 		slog.Error("Portfolio quote subscription failed", "error", err)
 	}
 }

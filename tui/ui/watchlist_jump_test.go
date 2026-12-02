@@ -22,7 +22,8 @@ func TestQuickJumpCompletesAndSelectsWithoutChangingFooterOrFeed(t *testing.T) {
 		{Name: "日本株", Tickers: []string{"C"}},
 	}, nil)
 	feed := newSessionTestFeed(t)
-	m.startPortfolio(feed)
+	m.app.MktData = feed
+	m.startPortfolio()
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
 	m.app.Settings.WatchlistFilters = map[string]c.WatchlistFilter{"Long Term": {Enabled: true, Tickers: []string{"B"}}}
 	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))

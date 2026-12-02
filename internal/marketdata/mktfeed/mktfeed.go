@@ -31,6 +31,11 @@ type VisibilityFeed interface {
 	SetVisibleSymbols(context.Context, []string) error
 }
 
+// PeriodicFeed can poll a subset of its logically subscribed symbols.
+type PeriodicFeed interface {
+	SetPeriodicSymbols(context.Context, []string) error
+}
+
 // Capability is optional; feeds without it retain unrestricted routing for ordinary symbols.
 type Capability interface {
 	SupportsCurrency(string) bool

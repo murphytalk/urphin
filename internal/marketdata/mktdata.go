@@ -363,17 +363,9 @@ func (o *Service) addProvider(source c.QuoteSource, feed mktfeed.MktDataFeed) {
 		feed: feed, kick: make(chan struct{}, 1),
 	}
 	o.feeds[source] = provider
-	o.bindQuotePublisher(feed)
+	feed.SetQuoteUpdates(o.chanQuotes)
 	o.workers.Add(1)
 	go o.runProvider(source, provider)
-}
-
-func (o *Service) bindQuotePublisher(feed mktfeed.MktDataFeed) {
-	if o.chanQuotes == nil {
-		return
-	}
-	feed.SetQuoteUpdates(o.chanQuotes)
-
 }
 
 func (o *Service) start(config mktfeed.MktDataConfig) error {
@@ -394,9 +386,6 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 	}
 	o.targetCurrency = config.TargetCurrency
 	o.ctx, o.cancel = context.WithCancel(o.workerCtx)
-	for _, provider := range o.feeds {
-		o.bindQuotePublisher(provider.feed)
-	}
 	o.fxPairSet = make(map[string]struct{}, len(config.FxPairs))
 	o.fxQuotes = make(map[string]c.AssetQuote, len(config.FxPairs))
 	for _, pair := range config.FxPairs {
@@ -448,39 +437,12 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 		o.beginCleanup(fmt.Errorf("start Yahoo currency-rate monitor: %w", err))
 		return nil
 	}
-	if err := requestFxPairRates(o.ctx, o.uncoveredFXPairs(cloneSymbols(o.fxPairSet)), o.targetCurrency, o.fxRequests, o.fxPairRequests); err != nil {
+	if err := requestFxPairRates(o.ctx, o.uncoveredSymbols(cloneSymbols(o.fxPairSet)), o.targetCurrency, o.fxRequests, o.fxPairRequests); err != nil {
 		slog.Warn("Queue initial FX rate request", "error", err)
 	}
 
-	union := o.symbolUnion()
-	if yahoo := o.feeds[c.QuoteSourceYahoo]; yahoo != nil {
-		periodic := make([]string, 0, len(union))
-		for symbol := range union {
-			if _, covered := o.coveredSymbols[symbol]; !covered {
-				periodic = append(periodic, symbol)
-			}
-		}
-		slices.Sort(periodic)
-		yahoo.setDesiredPeriodic(periodic)
-	}
-	sources := o.sources()
-	o.startingFeeds = make(map[c.QuoteSource]bool, len(sources))
-	for _, source := range sources {
-		o.startingFeeds[source] = true
-		provider := o.feeds[source]
-		provider.setVisible(o.providerSymbols(source, o.visibleUnion()))
-		provider.setDesired(o.providerSymbols(source, cloneSymbols(union)), o.captureSeedTargets(source, nil, union))
-		if source == c.QuoteSourceYahoo {
-			periodic := make([]string, 0, len(union))
-			for symbol := range union {
-				if _, covered := o.coveredSymbols[symbol]; !covered {
-					periodic = append(periodic, symbol)
-				}
-			}
-			provider.setDesiredPeriodic(o.providerSymbols(source, periodic))
-		}
-		provider.start()
-	}
+	o.startingFeeds = make(map[c.QuoteSource]bool, len(o.feeds))
+	o.reconcileProviders(o.sources(), nil, true)
 	if len(o.startingFeeds) == 0 {
 		o.completeStart()
 	}
@@ -510,14 +472,7 @@ func (o *Service) registerFeed(source c.QuoteSource, feed mktfeed.MktDataFeed) {
 	}
 	o.addProvider(source, feed)
 	if o.state == lifecycleStarting || o.state == lifecycleRunning {
-		if o.state == lifecycleStarting {
-			o.startingFeeds[source] = true
-		}
-		union := o.symbolUnion()
-		provider := o.feeds[source]
-		provider.setVisible(o.providerSymbols(source, o.visibleUnion()))
-		provider.setDesired(o.providerSymbols(source, cloneSymbols(union)), o.captureSeedTargets(source, nil, union))
-		provider.start()
+		o.reconcileProviders([]c.QuoteSource{source}, nil, true)
 	}
 }
 

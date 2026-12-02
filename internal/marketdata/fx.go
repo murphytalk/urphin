@@ -105,13 +105,3 @@ func (o *Service) handleRates(rates c.CurrencyRates) {
 		o.handleQuote(c.QuoteSourceYahoo, c.NewQuoteUpdate(quote, 0, 0))
 	}
 }
-
-func (o *Service) uncoveredFXPairs(pairs []string) []string {
-	uncovered := make([]string, 0, len(pairs))
-	for _, pair := range pairs {
-		if _, covered := o.coveredSymbols[pair]; !covered {
-			uncovered = append(uncovered, pair)
-		}
-	}
-	return uncovered
-}

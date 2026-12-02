@@ -355,7 +355,8 @@ func TestModelWatchlistNavigationWrapsInBothDirectionsWithoutFeedCalls(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			m := uiTestModel(t, []databackend.Watchlist{{Name: "A", Tickers: []string{"A"}}, {Name: "B", Tickers: []string{"B"}}, {Name: "C"}}, nil)
 			feed := newSessionTestFeed(t)
-			m.startPortfolio(feed)
+			m.app.MktData = feed
+			m.startPortfolio()
 			for _, want := range tc.want {
 				uiTestUpdate(t, m, tc.key)
 				if m.selected != want {
@@ -383,7 +384,8 @@ func TestModelSortCycleIncludesTickerAlphaAliasAndNeverSubscribes(t *testing.T) 
 			m := uiTestModel(t, []databackend.Watchlist{{Tickers: []string{"Z", "A"}}}, nil)
 			m.app.Settings.Sort = start
 			feed := newSessionTestFeed(t)
-			m.startPortfolio(feed)
+			m.app.MktData = feed
+			m.startPortfolio()
 			modes := []string{"ticker", "value", "change", "user"}
 			index := slices.Index(modes, start)
 			if start == "alpha" {
@@ -902,7 +904,8 @@ func TestMutationWorkerRefreshesOpenAndClosedPositionWhenFollowupReadFails(t *te
 	}
 	feed := newSessionTestFeed(t)
 	t.Cleanup(m.portfolio.Close)
-	m.startPortfolio(feed)
+	m.app.MktData = feed
+	m.startPortfolio()
 	for i, side := range []string{"BUY", "SELL"} {
 		inv := &commandInvocation{id: 2, name: "ATX", args: map[string]string{"broker": "IB", "side": side, "date": "20260101", "ticker": "AAPL", "price": "8", "shares": "2", "fee": "0"}, ctx: ctx, portfolio: m.portfolio}
 		msg := executeCommand(inv, false, app)().(commandResultMsg)

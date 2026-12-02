@@ -49,8 +49,12 @@ func TestStartupDefersQuoteSubscriptionUntilMarketDataReady(t *testing.T) {
 	if result.model.app.Dashboard == nil {
 		t.Fatal("startup did not attach the dashboard to the command context")
 	}
-	m.Update(result)
-	m.Update(marketDataResult{data: feed})
+	_, start := m.Update(result)
+	for _, cmd := range start().(tea.BatchMsg) {
+		if ready, ok := cmd().(marketDataResult); ok {
+			m.Update(ready)
+		}
+	}
 	if !m.app.portfolioReady {
 		t.Fatal("ready market data has no quote session")
 	}
@@ -112,7 +116,8 @@ func TestHomeAndDashboardSharePortfolioWithoutSharingSelection(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	m.startPortfolio(feed)
+	m.app.MktData = feed
+	m.startPortfolio()
 	provider.publish(uiTestQuote("A", "USD", 10, 9))
 	provider.publish(uiTestQuote("SHORT", "EUR", 13, 12))
 	provider.publish(c.NewQuoteUpdate(c.AssetQuote{Symbol: "^GSPC", QuotePrice: c.QuotePrice{Price: 5000, PricePrevClose: 4900}}, 0, 0))
