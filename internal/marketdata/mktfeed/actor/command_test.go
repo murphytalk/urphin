@@ -35,3 +35,20 @@ func TestCompletionCannotBlockOrOutliveCancellation(t *testing.T) {
 		t.Fatal("canceled caller received late completion")
 	}
 }
+
+func TestClientCancellationWhileOwnerHoldsCommand(t *testing.T) {
+	commands := make(chan Command)
+	client := NewClient(commands, make(chan struct{}), &Result{}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- client.SetSymbols(ctx, []string{"AAPL"}, 3) }()
+	command := <-commands
+	cancel()
+	if err := <-finished; err != context.Canceled {
+		t.Fatalf("SetSymbols returned %v, want context.Canceled", err)
+	}
+	if command.Complete(Result{}) {
+		t.Fatal("owner completed a canceled command")
+	}
+}

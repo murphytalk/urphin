@@ -60,6 +60,7 @@ type quoteEntry struct {
 
 // MktDataFeed exposes compatibility methods over one owner goroutine.
 type MktDataFeed struct {
+	*actor.Client
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	snapshotClient       snapshotClient
@@ -73,8 +74,6 @@ type MktDataFeed struct {
 	streamJobs   chan streamJob
 	done         chan struct{}
 	terminal     actor.Result
-	stopOnce     sync.Once
-	stopErr      error
 }
 
 func (m *MktDataFeed) SupportsCurrency(currency string) bool { return currency == "USD" }
@@ -114,6 +113,7 @@ func NewMktDataFeed(config Config) (*MktDataFeed, error) {
 		streamJobs:           make(chan streamJob, 1),
 		done:                 make(chan struct{}),
 	}
+	feed.Client = actor.NewClient(feed.commands, feed.done, &feed.terminal, errFeedStopped)
 	go feed.run()
 	return feed, nil
 }
@@ -129,89 +129,6 @@ func newStreamClient(credentials c.KeySecretCfg) streamClientFactory {
 			stream.WithDisconnectCallback(callbacks.disconnected),
 		)
 	}
-}
-
-func (m *MktDataFeed) Snapshot(ctx context.Context, fresh bool) ([]c.QuoteUpdate, error) {
-	kind := actor.GetSnapshot
-	if fresh {
-		kind = actor.GetFreshSnapshot
-	}
-	result := m.request(actor.NewCommand(ctx, 0, kind, nil, 0))
-	return result.Quotes, result.Err
-}
-
-func (m *MktDataFeed) SetSymbols(ctx context.Context, symbols []string, versionVector int) error {
-	command := actor.NewCommand(ctx, 0, actor.SetSymbols, symbols, versionVector)
-	return m.request(command).Err
-}
-
-func (m *MktDataFeed) SetVisibleSymbols(ctx context.Context, symbols []string) error {
-	return m.request(actor.NewCommand(ctx, 0, actor.SetVisibleSymbols, symbols, 0)).Err
-}
-
-func (m *MktDataFeed) Start(ctx context.Context) error {
-	command := actor.NewCommand(ctx, 0, actor.Start, nil, 0)
-	return m.request(command).Err
-}
-
-func (m *MktDataFeed) SetQuoteUpdates(updates chan<- c.QuoteUpdate) {
-	command := actor.NewCommand(context.Background(), 0, actor.SetQuoteUpdates, nil, 0)
-	command.QuoteUpdates = updates
-	_ = m.request(command)
-}
-
-func (m *MktDataFeed) Stop() error {
-	m.stopOnce.Do(func() {
-		command := actor.NewCommand(context.Background(), 0, actor.Stop, nil, 0)
-		err := m.request(command).Err
-		<-m.done
-		if !errors.Is(err, context.Canceled) {
-			m.stopErr = err
-		}
-	})
-	return m.stopErr
-}
-
-func (m *MktDataFeed) request(command actor.Command) actor.Result {
-	select {
-	case <-m.done:
-		return m.completedRequest(command)
-	default:
-	}
-	select {
-	case <-m.done:
-		return m.completedRequest(command)
-	case <-command.Context.Done():
-		select {
-		case result := <-command.Reply():
-			return result
-		default:
-		}
-		return actor.Result{OperationID: command.OperationID, Kind: command.Kind, Err: command.Context.Err()}
-	case m.commands <- command:
-	}
-	select {
-	case result := <-command.Reply():
-		return result
-	case <-command.Context.Done():
-		return actor.Result{OperationID: command.OperationID, Kind: command.Kind, Err: command.Context.Err()}
-	case <-m.done:
-		return m.completedRequest(command)
-	}
-}
-
-func (m *MktDataFeed) completedRequest(command actor.Command) actor.Result {
-	result := m.terminal
-	if command.Kind == actor.Stop {
-		if errors.Is(result.Err, context.Canceled) {
-			result.Err = nil
-		}
-		return result
-	}
-	if result.Err == nil {
-		result.Err = errFeedStopped
-	}
-	return result
 }
 
 type feedLifecycle uint8
