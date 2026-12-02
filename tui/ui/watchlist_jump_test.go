@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	databackend "github.com/murphytalk/urphin/data/backend"
 	c "github.com/murphytalk/urphin/internal"
@@ -225,6 +226,7 @@ func TestQuickJumpScopeRefreshAndQuit(t *testing.T) {
 }
 
 func TestQuickJumpLayoutScrollingResizeAndCursor(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	lists := make([]databackend.Watchlist, 40)
 	for i := range lists {
 		lists[i].Name = fmt.Sprintf("List %02d 日本", i)
@@ -250,8 +252,15 @@ func TestQuickJumpLayoutScrollingResizeAndCursor(t *testing.T) {
 	if captionColumn < 20 || view.Cursor.Position.Y != captionRow || view.Cursor.Position.X < captionColumn+len("Watchlist: ") {
 		t.Fatalf("popup or cursor not centered/aligned: %v, caption %d,%d", view.Cursor.Position, captionColumn, captionRow)
 	}
-	if !strings.Contains(view.Content, m.app.Styles.Accent.Bold(true).Render("Watchlist:")) {
-		t.Fatal("caption lost filter popup styling")
+	// Composition can rewrite ANSI sequences while preserving cell styles.
+	caption := m.app.Styles.Accent.Bold(true).Background(m.app.Styles.Popup.GetBackground()).Render("Watchlist:")
+	wantCells := uv.NewStyledString(caption).Lines(ansi.GraphemeWidth)[0]
+	captionLine := strings.Split(view.Content, "\n")[captionRow]
+	gotCells := uv.NewStyledString(ansi.Cut(captionLine, captionColumn, captionColumn+len(wantCells))).Lines(ansi.GraphemeWidth)[0]
+	for i, cell := range wantCells {
+		if !cell.Equal(&gotCells[i]) {
+			t.Fatalf("caption lost filter popup styling at character %d: got %#v, want %#v", i, gotCells[i], cell)
+		}
 	}
 	for _, line := range lines {
 		start, end := strings.Index(line, "╭"), strings.Index(line, "╮")
@@ -283,7 +292,7 @@ func TestQuickJumpLayoutScrollingResizeAndCursor(t *testing.T) {
 		}
 		for _, line := range strings.Split(view.Content, "\n") {
 			if ansi.StringWidth(line) > size.Width {
-				t.Fatalf("popup exceeds width at %v", size)
+				t.Fatalf("popup exceeds width at %v: width %d, %q", size, ansi.StringWidth(line), line)
 			}
 		}
 	}
