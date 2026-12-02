@@ -62,14 +62,20 @@ func TestExtraFeedStartup(t *testing.T) {
 	}{
 		{name: "omitted", want: primary},
 		{name: "same instance", source: primary, want: primary},
-		{name: "dedicated", source: "second", want: "second"},
-		{name: "already running", source: "second", want: "second", reuse: true},
-		{name: "explicit Yahoo", source: c.QuoteSourceYahoo, want: c.QuoteSourceYahoo},
-		{name: "unknown", source: "missing", want: c.QuoteSourceYahoo, warning: "unknown market-data provider"},
-		{name: "unsupported", source: "longport", want: c.QuoteSourceYahoo, warning: "does not support"},
+		{name: "ignore different provider", source: "second", want: primary},
+		{name: "ignore explicit Yahoo", source: c.QuoteSourceYahoo, want: primary},
+		{name: "ignore unknown provider", source: "missing", want: primary},
+		{name: "ignore unsupported provider", source: "longport", want: primary},
+		{name: "ignore missing credentials", source: c.QuoteSourceAlpaca, want: primary},
+		{name: "ignore failing provider", source: "second", want: primary, fail: true},
+		{name: "dedicated", source: "second", want: "second", unsupported: true},
+		{name: "already running", source: "second", want: "second", reuse: true, unsupported: true},
+		{name: "explicit Yahoo", unsupported: true, source: c.QuoteSourceYahoo, want: c.QuoteSourceYahoo},
+		{name: "unknown", unsupported: true, source: "missing", want: c.QuoteSourceYahoo, warning: "unknown market-data provider"},
+		{name: "unsupported", unsupported: true, source: "longport", want: c.QuoteSourceYahoo, warning: "does not support"},
 		{name: "unsupported primary", source: primary, want: c.QuoteSourceYahoo, unsupported: true, warning: "does not support"},
-		{name: "missing credentials", source: c.QuoteSourceAlpaca, want: c.QuoteSourceYahoo, warning: "secret"},
-		{name: "partial start failure", source: "second", want: c.QuoteSourceYahoo, fail: true, warning: "login refused"},
+		{name: "missing credentials", unsupported: true, source: c.QuoteSourceAlpaca, want: c.QuoteSourceYahoo, warning: "secret"},
+		{name: "partial start failure", unsupported: true, source: "second", want: c.QuoteSourceYahoo, fail: true, warning: "login refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			yahoo, equity, second := newCountingFeed(), newCountingFeed(), newCountingFeed()
@@ -153,7 +159,7 @@ func TestExtraFeedStartup(t *testing.T) {
 				t.Fatalf("Yahoo start/stop %d/%d", yahoo.starts, yahoo.stops)
 			}
 			var wantFactory, wantStart int
-			if tc.source == "second" {
+			if tc.want == "second" || tc.fail && tc.unsupported {
 				wantStart = 1
 				if !tc.reuse {
 					wantFactory = 1
@@ -182,12 +188,23 @@ func TestExtraFeedStartup(t *testing.T) {
 					t.Errorf("missing feed selection %q in %s", entry, logs.String())
 				}
 			}
+			if tc.warning == "" && strings.Contains(logs.String(), "Using Yahoo for option quotes") {
+				t.Fatalf("unexpected option feed warning: %s", logs.String())
+			}
 			if tc.warning != "" && (!strings.Contains(logs.String(), tc.warning) || !strings.Contains(logs.String(), "source="+string(tc.source))) {
 				t.Fatalf("missing selection warning: %s", logs.String())
 			}
 		})
 	}
 }
+
+type equityOnlyFeed struct {
+	MktDataFeed
+	countingFeed *countingFeed
+}
+
+func (f *equityOnlyFeed) Start(ctx context.Context) error { return f.countingFeed.Start(ctx) }
+func (f *equityOnlyFeed) Stop() error                     { return f.countingFeed.Stop() }
 
 func TestExtraFeedWaitsForPrimaryAndCancelsStartup(t *testing.T) {
 	for _, failPrimary := range []bool{true, false} {
@@ -209,7 +226,10 @@ func TestExtraFeedWaitsForPrimaryAndCancelsStartup(t *testing.T) {
 			extra.start = func(ctx context.Context) error { close(extraEntered); <-ctx.Done(); return ctx.Err() }
 			s := newService(map[c.QuoteSource]MktDataFeed{c.QuoteSourceYahoo: newCountingFeed()}, lifecycleNew, 10)
 			t.Cleanup(func() { s.Stop() })
-			s.factories["primary"] = primary.factory
+			s.factories["primary"] = func(MktDataConfig, context.Context, chan error, chan c.QuoteUpdate) (MktDataFeed, error) {
+				primary.created++
+				return &equityOnlyFeed{MktDataFeed: &primary.testMktDataFeed, countingFeed: primary}, nil
+			}
 			s.factories["extra"] = extra.factory
 			done := make(chan error, 1)
 			cfg := MktDataConfig{CachePath: filepath.Join(t.TempDir(), "cache"), Cfg: &c.Config{App: c.AppCfg{MktDataFeed: "primary", OptionMktDataFeed: "extra"}}}
