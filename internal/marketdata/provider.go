@@ -1,7 +1,6 @@
 package mktdata
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -35,25 +34,23 @@ type providerEvent struct {
 }
 
 type providerRuntime struct {
-	feed               mktfeed.MktDataFeed
-	mu                 sync.Mutex
-	kick               chan struct{}
-	desired            []string
-	desiredPeriodic    []string
-	appliedPeriodic    []string
-	desiredPeriodicSet bool
-	appliedPeriodicSet bool
-	visible            []string
-	appliedVisible     []string
-	applied            []string
-	seeds              []seedTarget
-	needsSnapshot      bool
-	startNeeded        bool
-	started            bool
-	generation         int
-	nextGen            int
-	lastErr            error
-	backoff            time.Duration
+	feed            mktfeed.MktDataFeed
+	mu              sync.Mutex
+	kick            chan struct{}
+	desired         []string
+	desiredPeriodic []string
+	appliedPeriodic []string
+	visible         []string
+	appliedVisible  []string
+	applied         []string
+	seeds           []seedTarget
+	needsSnapshot   bool
+	startNeeded     bool
+	started         bool
+	generation      int
+	nextGen         int
+	lastErr         error
+	backoff         time.Duration
 }
 
 func (p *providerRuntime) signal() {
@@ -63,50 +60,24 @@ func (p *providerRuntime) signal() {
 	}
 }
 
-func (p *providerRuntime) setDesired(symbols []string, seeds []seedTarget) {
+// setDemand publishes one complete change before waking the worker. A nil
+// periodic set disables the capability; an empty set pauses periodic polling.
+func (p *providerRuntime) setDemand(symbols, visible, periodic []string, seeds []seedTarget, start bool) {
 	p.mu.Lock()
-	changed := !slices.Equal(p.desired, symbols)
-	p.desired = slices.Clone(symbols)
-	if changed || len(seeds) > 0 {
-		p.needsSnapshot = true
-		p.seeds = append(p.seeds, seeds...)
-	}
-	p.mu.Unlock()
-	if changed || len(seeds) > 0 {
-		p.signal()
-	}
-}
-
-func (p *providerRuntime) setDesiredPeriodic(symbols []string) {
-	p.mu.Lock()
-	changed := !p.desiredPeriodicSet || !slices.Equal(p.desiredPeriodic, symbols)
-	p.desiredPeriodic = slices.Clone(symbols)
-	p.desiredPeriodicSet = true
+	snapshot := start || len(seeds) > 0 || !slices.Equal(p.desired, symbols)
+	changed := snapshot || !slices.Equal(p.visible, visible) || periodicChanged(periodic, p.desiredPeriodic)
+	p.desired, p.visible, p.desiredPeriodic = symbols, visible, periodic
+	p.needsSnapshot = p.needsSnapshot || snapshot
+	p.startNeeded = p.startNeeded || start
+	p.seeds = append(p.seeds, seeds...)
 	p.mu.Unlock()
 	if changed {
 		p.signal()
 	}
 }
 
-func (p *providerRuntime) setVisible(symbols []string) {
-	if _, ok := p.feed.(mktfeed.VisibilityFeed); !ok {
-		return
-	}
-	p.mu.Lock()
-	changed := !slices.Equal(p.visible, symbols)
-	p.visible = slices.Clone(symbols)
-	p.mu.Unlock()
-	if changed {
-		p.signal()
-	}
-}
-
-func (p *providerRuntime) start() {
-	p.mu.Lock()
-	p.startNeeded = true
-	p.needsSnapshot = true
-	p.mu.Unlock()
-	p.signal()
+func periodicChanged(desired, applied []string) bool {
+	return desired != nil && (applied == nil || !slices.Equal(desired, applied))
 }
 
 func (p *providerRuntime) status() ProviderStatus {
@@ -115,7 +86,7 @@ func (p *providerRuntime) status() ProviderStatus {
 	return ProviderStatus{
 		DesiredSymbols: slices.Clone(p.desired), AppliedSymbols: slices.Clone(p.applied),
 		Generation: p.generation,
-		Pending:    p.startNeeded && !p.started || p.needsSnapshot || !slices.Equal(p.desired, p.applied) || p.desiredPeriodicSet && (!p.appliedPeriodicSet || !slices.Equal(p.desiredPeriodic, p.appliedPeriodic)) || p.lastErr != nil || !slices.Equal(p.visible, p.appliedVisible),
+		Pending:    p.startNeeded && !p.started || p.needsSnapshot || !slices.Equal(p.desired, p.applied) || periodicChanged(p.desiredPeriodic, p.appliedPeriodic) || p.lastErr != nil || !slices.Equal(p.visible, p.appliedVisible),
 		LastError:  p.lastErr,
 	}
 }
@@ -136,12 +107,11 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 			p.mu.Lock()
 			symbols := slices.Clone(p.desired)
 			periodic := slices.Clone(p.desiredPeriodic)
-			periodicSet := p.desiredPeriodicSet
 			visible := slices.Clone(p.visible)
 			setVisible := !slices.Equal(visible, p.appliedVisible)
 			appliedCount := len(p.applied)
 			setSymbols := !slices.Equal(symbols, p.applied)
-			setPeriodic := periodicSet && (!p.appliedPeriodicSet || !slices.Equal(periodic, p.appliedPeriodic))
+			setPeriodic := periodicChanged(periodic, p.appliedPeriodic)
 			start := p.startNeeded && !p.started
 			snapshot := p.needsSnapshot || setSymbols || start
 			seeds := slices.Clone(p.seeds)
@@ -172,23 +142,12 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 					event.setSymbols = true
 				}
 			}
+			periodicApplied := false
 			if event.err == nil && setPeriodic {
-				if feed, ok := p.feed.(interface {
-					SetPeriodicSymbols(context.Context, []string) error
-				}); ok {
-					if err := feed.SetPeriodicSymbols(ctx, periodic); err != nil {
-						event.stage, event.err = "set periodic subscriptions", err
-					} else {
-						p.mu.Lock()
-						p.appliedPeriodic = slices.Clone(periodic)
-						p.appliedPeriodicSet = true
-						p.mu.Unlock()
-					}
+				if err := p.feed.(mktfeed.PeriodicFeed).SetPeriodicSymbols(ctx, periodic); err != nil {
+					event.stage, event.err = "set periodic subscriptions", err
 				} else {
-					p.mu.Lock()
-					p.appliedPeriodic = slices.Clone(periodic)
-					p.appliedPeriodicSet = true
-					p.mu.Unlock()
+					periodicApplied = true
 				}
 			}
 			if event.err == nil && start {
@@ -206,6 +165,9 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 				}
 			}
 			p.mu.Lock()
+			if periodicApplied {
+				p.appliedPeriodic = slices.Clone(periodic)
+			}
 			if visibleApplied {
 				p.appliedVisible = slices.Clone(visible)
 			}

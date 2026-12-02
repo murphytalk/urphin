@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 
 	c "github.com/murphytalk/urphin/internal"
@@ -144,7 +145,7 @@ func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) 
 		}
 	}
 	if len(fx) > 0 && m.state == lifecycleRunning {
-		if err := requestFxPairRates(m.ctx, m.uncoveredFXPairs(fx), m.targetCurrency, m.fxRequests, m.fxPairRequests); err != nil {
+		if err := requestFxPairRates(m.ctx, m.uncoveredSymbols(fx), m.targetCurrency, m.fxRequests, m.fxPairRequests); err != nil {
 			slog.Warn("Queue subscribed FX rates", "error", err)
 		}
 	}
@@ -159,30 +160,42 @@ func (m *Service) reconcileSymbolsFor(sub *Subscription) {
 	if m.state != lifecycleStarting && m.state != lifecycleRunning {
 		return
 	}
-	union := cloneSymbols(m.symbolUnion())
-	for _, source := range m.sources() {
-		var seeds []seedTarget
-		if sub != nil {
-			seeds = m.captureSeedTargets(source, sub, sub.symbols)
+	m.reconcileProviders(m.sources(), sub, false)
+}
+
+// reconcileProviders runs with service.mu held. Starting a provider seeds all
+// subscribers. Later subscription changes seed only the new subscription.
+func (m *Service) reconcileProviders(sources []c.QuoteSource, sub *Subscription, start bool) {
+	symbols, visible := cloneSymbols(m.symbolUnion()), m.visibleUnion()
+	for _, source := range sources {
+		provider := m.feeds[source]
+		desired := m.providerSymbols(source, symbols)
+		var priority, periodic []string
+		if _, ok := provider.feed.(mktfeed.VisibilityFeed); ok {
+			priority = m.providerSymbols(source, visible)
 		}
-		m.feeds[source].setVisible(m.providerSymbols(source, m.visibleUnion()))
-		desired := m.providerSymbols(source, union)
-		m.feeds[source].setDesired(desired, seeds)
-		if source == c.QuoteSourceYahoo {
-			if _, ok := m.feeds[source].feed.(interface {
-				SetPeriodicSymbols(context.Context, []string) error
-			}); !ok {
-				continue
-			}
-			periodic := make([]string, 0, len(desired))
-			for _, symbol := range desired {
-				if _, covered := m.coveredSymbols[symbol]; !covered {
-					periodic = append(periodic, symbol)
-				}
-			}
-			m.feeds[source].setDesiredPeriodic(periodic)
+		if _, ok := provider.feed.(mktfeed.PeriodicFeed); ok && source == c.QuoteSourceYahoo {
+			periodic = m.uncoveredSymbols(desired)
+		}
+		var seeds []seedTarget
+		if start || sub != nil {
+			seeds = m.captureSeedTargets(source, sub)
+		}
+		if start && m.state == lifecycleStarting {
+			m.startingFeeds[source] = true
+		}
+		provider.setDemand(desired, priority, periodic, seeds, start)
+	}
+}
+
+func (o *Service) uncoveredSymbols(symbols []string) []string {
+	uncovered := make([]string, 0, len(symbols))
+	for _, symbol := range symbols {
+		if _, covered := o.coveredSymbols[symbol]; !covered {
+			uncovered = append(uncovered, symbol)
 		}
 	}
+	return uncovered
 }
 
 func (o *Service) snapshot() *ownerSnapshot {
@@ -204,14 +217,7 @@ func (o *Service) snapshot() *ownerSnapshot {
 }
 
 func (o *Service) symbolUnion() map[string]struct{} {
-	symbols := make(map[string]struct{}, len(o.indexSet))
-	for symbol := range o.indexSet {
-		symbols[symbol] = struct{}{}
-	}
-	for sub := range o.subscribers {
-		for symbol := range sub.symbols {
-			symbols[symbol] = struct{}{}
-		}
-	}
+	symbols := o.routingUnion()
+	maps.Copy(symbols, o.indexSet)
 	return symbols
 }

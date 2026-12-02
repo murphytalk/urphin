@@ -21,14 +21,12 @@ import (
 
 type startupResult struct {
 	model *Model
-	data  mktdata.MktData
 	start func() error
 	err   error
 }
 
 type marketDataResult struct {
-	data mktdata.MktData
-	err  error
+	err error
 }
 
 type startupModel struct {
@@ -88,7 +86,7 @@ func (m *startupModel) Init() tea.Cmd {
 		if home, e := os.UserHomeDir(); e == nil {
 			model.commandHistory = textinput.NewFileHistory(filepath.Join(home, ".urphin", "history.log"), slog.Default())
 		}
-		return startupResult{model: model, data: data, start: start}
+		return startupResult{model: model, start: start}
 	})
 }
 
@@ -116,10 +114,7 @@ func (m *startupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.app.marketLoading = true
 		m.app.marketSpinner = spinner.New()
 		return m, tea.Batch(m.app.Init(), m.app.marketSpinner.Tick, func() tea.Msg {
-			if err := result.start(); err != nil {
-				return marketDataResult{err: err}
-			}
-			return marketDataResult{data: result.data}
+			return marketDataResult{err: result.start()}
 		})
 	}
 	if result, ok := msg.(marketDataResult); ok {
@@ -129,8 +124,7 @@ func (m *startupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.app.marketError = result.err
 			return m, nil
 		}
-		m.app.app.MktData = result.data
-		m.app.startPortfolio(result.data)
+		m.app.startPortfolio()
 		return m, m.app.Init()
 	}
 	if m.app != nil {

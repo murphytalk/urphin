@@ -112,10 +112,7 @@ func (r *router) prune(union map[string]struct{}) {
 	}
 }
 
-func (o *Service) captureSeedTargets(source c.QuoteSource, selected *Subscription, symbols map[string]struct{}) []seedTarget {
-	if len(symbols) == 0 {
-		return nil
-	}
+func (o *Service) captureSeedTargets(source c.QuoteSource, selected *Subscription) []seedTarget {
 	baseline := o.router.latest.Load()
 	var targets []seedTarget
 	for sub := range o.subscribers {
@@ -123,8 +120,8 @@ func (o *Service) captureSeedTargets(source c.QuoteSource, selected *Subscriptio
 			continue
 		}
 		members := make(map[string]struct{})
-		for symbol := range symbols {
-			if _, exists := sub.symbols[symbol]; exists && o.providerSupports(source, symbol) {
+		for symbol := range sub.symbols {
+			if o.providerSupports(source, symbol) {
 				members[symbol] = struct{}{}
 			}
 		}

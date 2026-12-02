@@ -111,3 +111,26 @@ func TestFeedLimitsRemainInternalWhileVisibilityChanges(t *testing.T) {
 		t.Fatal("unsubscribed visible ticker accepted")
 	}
 }
+
+func TestStartupSendsOneOrderedPeriodicSetWithoutFXPairs(t *testing.T) {
+	cacheDir := t.TempDir()
+	service := newTestService(t)
+	yahoo := &testPeriodicFeed{}
+	service.RegisterMktDataFeed(c.QuoteSourceYahoo, yahoo)
+	sub, err := service.Service.Subscribe([]string{"MSFT", "EURUSD", "AAPL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	err = service.Start(MktDataConfig{
+		CachePath: cacheDir, RandomMktData: true, FxPairs: []string{"EURUSD"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	yahoo.mu.RLock()
+	defer yahoo.mu.RUnlock()
+	if yahoo.periodicCalls != 1 || !slices.Equal(yahoo.periodic, []string{"AAPL", "MSFT"}) {
+		t.Fatalf("startup polling requests = %d, symbols = %v", yahoo.periodicCalls, yahoo.periodic)
+	}
+}

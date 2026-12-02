@@ -145,8 +145,8 @@ func (m *Model) updateSummary() {
 		s.DayChange.Percent = percentage(s.DayChange.Amount, previous[currency])
 		currencies = append(currencies, *s)
 	}
-	fxRates := make(map[string]c.QuotePrice, len(m.fxPairs))
-	for _, pair := range m.fxPairs {
+	fxRates := make(map[string]c.QuotePrice, len(m.snapshot.FXPairs))
+	for _, pair := range m.snapshot.FXPairs {
 		from, to, ok := c.ParseCurrencyPair(pair)
 		if ok {
 			if rate, available := fin.FXRate(from, to, rates); available {
@@ -156,8 +156,8 @@ func (m *Model) updateSummary() {
 			}
 		}
 	}
-	indexQuotes := make(map[string]c.QuotePrice, len(m.indexes))
-	for _, symbol := range m.indexes {
+	indexQuotes := make(map[string]c.QuotePrice, len(m.snapshot.Indexes))
+	for _, symbol := range m.snapshot.Indexes {
 		indexQuotes[symbol] = m.snapshot.Quotes[symbol].QuotePrice
 	}
 	m.summary, _ = m.summary.Update(summary.SetCurrencySummariesMsg{Scope: scope, Summaries: currencies, FXRates: fxRates, IndexQuotes: indexQuotes})
