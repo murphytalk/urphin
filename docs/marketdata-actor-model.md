@@ -1,6 +1,6 @@
 # Market-data ownership and quote flow
 
-This document describes the active subscription stream. One-shot price commands use separate helpers. See the [UI message-flow guide](ui-msg-flow.md) for rendering and embedding.
+This document describes the active subscription stream. One-shot price commands use separate helpers. See the [UI message-flow guide](ui-msg-flow.md) for rendering and embedding and the [wiring review](marketdata-wiring-review.md) for the refactor record.
 
 ## Owners and synchronization
 
@@ -21,15 +21,15 @@ Channels carry work and results between components. Mutexes protect in-memory st
 | Yahoo FX owner ([`monitor.go`](../internal/marketdata/yahoo/monitor-currency-rates/monitor.go)) | Target currency and requested rates | Coalesces rate requests and publishes rate maps. |
 | Yahoo HTTP client ([`unary.go`](../internal/marketdata/yahoo/unary/unary.go)) | Cookies and crumb guarded by a mutex | Runs price and FX requests concurrently; one refresh at a time establishes a session. |
 | Cache ([`cache.go`](../internal/marketdata/cache/cache.go)) | Entries and file writes guarded by a mutex | Returns copied payloads; callers decode their own values. |
-| UI session ([`session.go`](../tui/ui/session.go)) | One `Subscription`, ordered visibility and a coalescing receiver | Attaches all symbols with initial visibility, updates display priorities, reads `Updates()`, and calls `Close()` on shutdown. |
-| Home UI event loop ([`home-screen.go`](../tui/ui/home-screen.go)) | UI quote cache, portfolio, summaries, watchlists, layout | Converts transport updates to local quotes and refreshes affected views. |
+| Portfolio service ([service.go](../shared/portfolio/service.go)) | Subscription, ordered watchlist visibility, positions and quote cache | Drains a bounded batch of updates and publishes a read-only snapshot to observers. |
+| Home UI event loop ([home-screen.go](../tui/ui/home-screen.go)) | Displayed snapshot, summaries, watchlist selection and layout | Observes portfolio changes and refreshes the affected views. |
 
 ## Wiring
 
 ```mermaid
 flowchart LR
     App[Application] -->|Start / Stop| Service[Service registry]
-    Session[UI quote session] -->|Subscribe / visibility / Close| Service
+    Portfolio[Portfolio service] -->|Subscribe / visibility / Close| Service
     Service -->|desired symbols, Yahoo uncovered sets and visibility| Reconciler[Provider reconciler per feed]
     Reconciler -->|SetSymbols / SetVisibleSymbols / Snapshot| Feeds[Yahoo, Alpaca, Longport, Schwab feeds]
     Reconciler -->|providerEvent and seeds| Router[Service ingress router]
@@ -38,8 +38,9 @@ flowchart LR
     HTTP <-->|Get / Set| Cache[Mutex protected cache]
     YahooFX[Yahoo FX monitor] -->|CurrencyRates| Router
     Router -->|accepted quote| Service
-    Service -->|owned, nonblocking channel| Session
-    Session -->|coalesced QuoteBatchMsg| Home[Home UI]
+    Service -->|Subscription.Updates| Portfolio
+    Portfolio -->|Observe| Home[Home UI]
+    Portfolio -->|Observe| Dashboard[Dashboard]
 ```
 
 `Start` creates the configured feeds, default Yahoo feed, FX monitor, and provider reconcilers. Prestart subscriptions enter the registry before providers start. Each reconciler reads the latest desired state when kicked, so a burst of changes can become one feed call. It applies logical symbols, Yahoo's separate periodic subset, and visibility outside `Service.mu`, then publishes generation and snapshot results to the ingress loop. Failed applies remain pending and retry with backoff. Logical subscriptions have no stream capacity limit; feeds handle capacity internally, so parked stream symbols do not cause service reconciliation failures.
@@ -60,7 +61,7 @@ Stream subscription acknowledgments, rejections, evictions and retries log at IN
 
 [`QuoteUpdate`](../internal/types.go) carries source, symbol, metadata, generation, revision, and an owned price payload. The router rejects stale generations and older revisions and rejects a snapshot seed when its target subscription has closed or the same provider has delivered a newer update for that symbol since the seed was requested. It caches Yahoo's name, market capitalization, volume and 52-week range. For other feeds, Yahoo fills a missing name and zero-valued descriptive fields while preserving populated provider fields. Longport maps app symbols such as `AAPL` to provider symbols such as `AAPL.US` and preserves the provider symbol in metadata. Accepted updates are cloned per subscriber. A full channel is coalesced by symbol, preserving the newest quote for every subscribed symbol without blocking other subscribers.
 
-An accepted, usable price from a registered non-Yahoo feed covers that demanded equity symbol and logs the first Yahoo handoff at INFO. Coverage lasts until the final subscription containing that symbol closes. While covered, Yahoo price values do not update `LatestPrice` or reach subscribers. Yahoo can still enrich the retained live quote with missing name, market capitalization, volume and 52-week range; enrichment preserves the live price and source and is delivered when metadata changes. A late subscriber receives the retained enriched quote. Once coverage ends, Yahoo prices can be accepted again. The service keeps the public latest-price cache across close. The home UI applies accepted updates in arrival order; an update with no price preserves the existing local price while applying metadata. The UI receiver drains a bounded batch and keeps the latest update per symbol.
+An accepted, usable price from a registered non-Yahoo feed covers that demanded equity symbol and logs the first Yahoo handoff at INFO. Coverage lasts until the final subscription containing that symbol closes. While covered, Yahoo price values do not update `LatestPrice` or reach subscribers. Yahoo can still enrich the retained live quote with missing name, market capitalization, volume and 52-week range; enrichment preserves the live price and source and is delivered when metadata changes. A late subscriber receives the retained enriched quote. Once coverage ends, Yahoo prices can be accepted again. The service keeps the public latest-price cache across close. The portfolio service merges a bounded batch in arrival order and preserves the previous price when an update carries only metadata. Home and the dashboard read the resulting snapshot.
 
 ## Shutdown and backpressure
 
