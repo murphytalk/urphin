@@ -1088,7 +1088,8 @@ func (m *Model) filterView(view tea.View) tea.View {
 }
 
 func popupView(view tea.View, box string, width, height int, input *textinput.Model, focused bool, caption string) tea.View {
-	base := lipgloss.NewLayer(lipgloss.Place(width, height, lipgloss.Left, lipgloss.Top, view.Content))
+	baseContent := lipgloss.NewStyle().MaxWidth(width).Render(view.Content)
+	base := lipgloss.NewLayer(lipgloss.Place(width, height, lipgloss.Left, lipgloss.Top, baseContent))
 	x, y := max(0, (width-lipgloss.Width(box))/2), max(0, (height-lipgloss.Height(box))/2)
 	overlay := lipgloss.NewLayer(box).X(x).Y(y).Z(1)
 	view.SetContent(lipgloss.NewCompositor(base, overlay).Render())
