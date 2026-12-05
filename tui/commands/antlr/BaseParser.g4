@@ -16,7 +16,7 @@ tickerArg : TICKER | PORTFOLIO | CCY_PAIR | CCY | SIDE | FILTER
           | TRUE_KW | BOOL_KW
           | brokers
           ;
-brokers   : BROKER1 | BROKER2 | BROKER3 | BROKER4 | BROKER5 | BROKER6 | BROKER7 ;
+brokers   : BROKER1 | BROKER2 | BROKER3 | BROKER4 | BROKER5 | BROKER6 | BROKER7 | BROKER8 ;
 number    : INT | FLOAT ;
 tradeNumber : TRADE_NUMBER | DATE | number ;
 tickerList: TICKERS_LIST | tickerArg ;
