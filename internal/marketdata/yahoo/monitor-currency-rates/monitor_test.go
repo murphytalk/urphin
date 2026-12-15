@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,6 +80,21 @@ func TestForwardedRatesAreIndependentSnapshots(t *testing.T) {
 	}
 	if _, exists := second["CAD"]; !exists {
 		t.Fatal("new snapshot is missing CAD")
+	}
+}
+
+func TestInMemoryRateCacheExpiresEntries(t *testing.T) {
+	now := time.Now()
+	cache := newRateCache()
+	cache.store(c.CurrencyRates{
+		"EUR": {FromCurrency: "EUR", ToCurrency: "USD", Rate: 1.1},
+	}, now)
+
+	if got := cache.snapshot(now.Add(ttlCurrencyRates - time.Nanosecond)); len(got) != 1 {
+		t.Fatalf("fresh cache snapshot = %+v, want EUR rate", got)
+	}
+	if got := cache.snapshot(now.Add(ttlCurrencyRates)); len(got) != 0 {
+		t.Fatalf("expired cache snapshot = %+v, want empty", got)
 	}
 }
 
@@ -189,6 +205,59 @@ func TestRateRequestErrorsAreReported(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("failed currency request was not reported")
+	}
+}
+
+func TestPairRequestsPublishAndRetryFailedPairs(t *testing.T) {
+	var attempts atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		if attempts.Add(1) == 1 {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests, Header: make(http.Header),
+				Body: io.NopCloser(strings.NewReader("")), Request: request,
+			}, nil
+		}
+		query, _ := url.ParseQuery(request.URL.RawQuery)
+		quotes := make([]unary.ResponseQuote, 0)
+		for _, symbol := range strings.Split(query.Get("symbols"), ",") {
+			quotes = append(quotes, rateQuote(symbol, 0.7))
+		}
+		return response(t, request, quotes...), nil
+	})
+	pairRequests := make(chan []string)
+	updates := make(chan c.CurrencyRates, 1)
+	errors := make(chan error, 1)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyPairs: pairRequests, ChanUpdateCurrencyRates: updates, ChanError: errors,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+
+	pairRequests <- []string{"EURJPY"}
+	select {
+	case err := <-errors:
+		if err == nil || !strings.Contains(err.Error(), "429") {
+			t.Fatalf("first request error = %v, want HTTP 429", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first pair request error was not reported")
+	}
+
+	pairRequests <- []string{"GBPCAD"}
+	select {
+	case rates := <-updates:
+		if rates["EURJPY"].Rate != 0.7 || rates["GBPCAD"].Rate != 0.7 {
+			t.Fatalf("retried rates = %+v, want EURJPY and GBPCAD", rates)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pair rates were not published after retry")
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("HTTP attempts = %d, want failed EURJPY plus retried EURJPY and GBPCAD", got)
 	}
 }
 

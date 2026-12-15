@@ -33,6 +33,15 @@ func TestFXQuotesInvertPreviousCloseWithRate(t *testing.T) {
 	}
 }
 
+func TestFXQuotesOmitUnmatchedPairs(t *testing.T) {
+	quotes := currencyRateQuotes([]string{"EURUSD", "USDJPY"}, c.CurrencyRates{
+		"EUR": {FromCurrency: "EUR", ToCurrency: "USD", Rate: 1.1, PricePrevClose: 1},
+	})
+	if len(quotes) != 1 || quotes[0].Symbol != "EURUSD" {
+		t.Fatalf("FX quotes = %+v, want only matched EURUSD", quotes)
+	}
+}
+
 func TestUnregisteredFeedFallsBackToYahoo(t *testing.T) {
 	service := newTestService(t)
 	if err := service.Start(MktDataConfig{
