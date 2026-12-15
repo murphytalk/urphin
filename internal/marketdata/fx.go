@@ -17,7 +17,6 @@ func currencyRateQuotes(pairs []string, rates c.CurrencyRates) []c.AssetQuote {
 		if !ok {
 			continue
 		}
-		matched := false
 		for _, rate := range rates {
 			value, previous := rate.Rate, rate.PricePrevClose
 			switch {
@@ -42,12 +41,7 @@ func currencyRateQuotes(pairs []string, rates c.CurrencyRates) []c.AssetQuote {
 				QuotePrice: c.QuotePrice{Price: value, PricePrevClose: previous}, QuoteSource: c.QuoteSourceYahoo,
 			}
 			quotes = append(quotes, quote)
-			matched = true
 			break
-		}
-		if !matched {
-			quote := c.AssetQuote{Symbol: from + to, Class: c.AssetClassFx, Currency: c.Currency{FromCurrencyCode: from, ToCurrencyCode: to}, QuoteSource: c.QuoteSourceYahoo}
-			quotes = append(quotes, quote)
 		}
 	}
 	return quotes
