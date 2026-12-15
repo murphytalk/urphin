@@ -3,8 +3,11 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +20,7 @@ import (
 	mktdata "github.com/murphytalk/urphin/internal/marketdata"
 	"github.com/murphytalk/urphin/tui/commands"
 	"github.com/murphytalk/urphin/tui/setup"
+	"github.com/murphytalk/urphin/tui/ui/textinput"
 )
 
 func TestStartupDefersQuoteSubscriptionUntilMarketDataReady(t *testing.T) {
@@ -83,10 +87,36 @@ func TestStartupDefersQuoteSubscriptionUntilMarketDataReady(t *testing.T) {
 	if firstURL == "" || firstURL != secondURL {
 		t.Fatalf("repeated G result changed URL: %q != %q", firstURL, secondURL)
 	}
+	historyPath := filepath.Join(t.TempDir(), "history.log")
+	result.model.commandHistory = textinput.NewFileHistory(historyPath, nil)
+	result.model.commandHistory.Add("TX AAPL")
 	if err := m.close(); err != nil {
 		t.Fatal(err)
 	}
 	closed = true
+	if history, err := os.ReadFile(historyPath); err != nil || string(history) != "TX AAPL\n" {
+		t.Fatalf("persisted command history = %q, err = %v", history, err)
+	}
+}
+
+func TestStartupForwardsTerminalStateWhileMarketDataLoads(t *testing.T) {
+	app := uiTestApp(&uiTestBackend{lists: []databackend.Watchlist{{Name: "home"}}})
+	model, err := NewModel(context.Background(), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.marketLoading = true
+	startup := &startupModel{app: model}
+
+	startup.Update(tea.WindowSizeMsg{Width: 96, Height: 26})
+	if model.width != 96 || model.height != 26 {
+		t.Fatalf("size = %dx%d, want 96x26", model.width, model.height)
+	}
+
+	startup.Update(tea.BackgroundColorMsg{Color: color.White})
+	if model.terminalDark {
+		t.Fatal("light terminal background was not recorded before portfolio startup")
+	}
 }
 
 func TestHomeAndDashboardSharePortfolioWithoutSharingSelection(t *testing.T) {

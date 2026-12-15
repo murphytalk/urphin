@@ -96,10 +96,14 @@ func closeSession(model *Model, closeFn func() error) func() error {
 		dashboardErr := model.app.Dashboard.Close(ctx)
 		cancel()
 		model.portfolio.Close()
-		if closeFn != nil {
-			return errors.Join(dashboardErr, closeFn())
+		var historyErr error
+		if model.commandHistory != nil {
+			historyErr = model.commandHistory.Persist()
 		}
-		return dashboardErr
+		if closeFn != nil {
+			return errors.Join(dashboardErr, historyErr, closeFn())
+		}
+		return errors.Join(dashboardErr, historyErr)
 	}
 }
 
@@ -129,6 +133,12 @@ func (m *startupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if m.app != nil {
 		if m.app.marketLoading {
+			switch msg.(type) {
+			case tea.WindowSizeMsg, tea.BackgroundColorMsg:
+				updated, cmd := m.app.Update(msg)
+				m.app = updated.(*Model)
+				return m, cmd
+			}
 			if key, ok := msg.(tea.KeyPressMsg); ok {
 				switch key.Keystroke() {
 				case "ctrl+c", "ctrl+d", "f10":
