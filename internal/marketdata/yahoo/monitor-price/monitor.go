@@ -314,7 +314,7 @@ func (owner *priceOwner) handle(cmd command) bool {
 		}
 		owner.startPending = true
 		owner.enqueue(&quoteFetch{ctx: cmd.ctx, configID: owner.configID, generation: owner.generation,
-			symbols: slices.Clone(owner.symbols), waiters: []fetchWaiter{{kind: cmd.kind, reply: cmd.reply}}})
+			symbols: missingQuoteSymbols(owner.symbols, owner.quotes), waiters: []fetchWaiter{{kind: cmd.kind, reply: cmd.reply}}})
 	case stopCommand:
 		owner.reply(cmd.reply, nil, nil)
 		return true
@@ -326,12 +326,7 @@ func (owner *priceOwner) setSymbols(cmd command) {
 	symbols := cmd.symbols
 	slices.Sort(symbols)
 	symbols = slices.Compact(symbols)
-	newSymbols := make([]string, 0, len(symbols))
-	for _, symbol := range symbols {
-		if !slices.Contains(owner.symbols, symbol) {
-			newSymbols = append(newSymbols, symbol)
-		}
-	}
+	newSymbols := missingQuoteSymbols(symbols, owner.quotes)
 	owner.configID++
 	owner.generation = cmd.generation
 	owner.symbols = symbols
@@ -370,6 +365,16 @@ func (owner *priceOwner) setSymbols(cmd command) {
 	waiters = append(waiters, fetchWaiter{kind: cmd.kind, reply: cmd.reply})
 	owner.enqueue(&quoteFetch{ctx: cmd.ctx, configID: owner.configID, generation: owner.generation, symbols: newSymbols,
 		publish: publish, reportErrors: reportErrors, waiters: waiters})
+}
+
+func missingQuoteSymbols(symbols []string, quotes map[string]c.AssetQuote) []string {
+	missing := make([]string, 0, len(symbols))
+	for _, symbol := range symbols {
+		if _, exists := quotes[symbol]; !exists {
+			missing = append(missing, symbol)
+		}
+	}
+	return missing
 }
 
 func (owner *priceOwner) enqueue(fetch *quoteFetch) {

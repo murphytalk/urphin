@@ -309,6 +309,73 @@ func TestSetSymbolsFetchesOnlyNewMembersAndRetainsSnapshots(t *testing.T) {
 	}
 }
 
+func TestSetSymbolsRetriesSymbolsMissingAfterTransientFailure(t *testing.T) {
+	var calls atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests, Header: make(http.Header),
+				Body: io.NopCloser(strings.NewReader("")), Request: request,
+			}, nil
+		}
+		return response(t, request, quoteResponse("AAPL", "Apple", "USD", 42)), nil
+	})
+	monitor := NewMonitorPriceYahoo(Config{Ctx: context.Background(), UnaryAPI: api})
+	t.Cleanup(func() { _ = monitor.Stop() })
+
+	if err := monitor.SetSymbols(context.Background(), []string{"AAPL"}, 1); err == nil {
+		t.Fatal("first SetSymbols succeeded, want transient HTTP error")
+	}
+	if err := monitor.SetSymbols(context.Background(), []string{"AAPL"}, 2); err != nil {
+		t.Fatalf("retry SetSymbols: %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("quote requests = %d, want initial failure and retry", got)
+	}
+	quotes, err := monitor.Snapshot(context.Background(), false)
+	if err != nil || len(quotes) != 1 || quotes[0].Symbol != "AAPL" || quotes[0].Generation != 2 {
+		t.Fatalf("retry snapshot = %v, error = %v", quotes, err)
+	}
+}
+
+func TestStartFetchesOnlySymbolsMissingFromQuoteCache(t *testing.T) {
+	requests := make(chan []string, 2)
+	var calls atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		query, _ := url.ParseQuery(request.URL.RawQuery)
+		symbols := strings.Split(query.Get("symbols"), ",")
+		requests <- symbols
+		call := calls.Add(1)
+		if call == 1 {
+			return response(t, request, quoteResponse("AAPL", "Apple", "USD", 42)), nil
+		}
+		quotes := make([]unary.ResponseQuote, 0, len(symbols))
+		for _, symbol := range symbols {
+			quotes = append(quotes, quoteResponse(symbol, symbol, "USD", 42))
+		}
+		return response(t, request, quotes...), nil
+	})
+	monitor := NewMonitorPriceYahoo(Config{Ctx: context.Background(), UnaryAPI: api}, WithRefreshInterval(time.Hour))
+	t.Cleanup(func() { _ = monitor.Stop() })
+	if err := monitor.SetSymbols(context.Background(), []string{"AAPL", "MSFT"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-requests; !slices.Equal(got, []string{"AAPL", "MSFT"}) {
+		t.Fatalf("initial requested symbols = %v", got)
+	}
+
+	if err := monitor.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-requests; !slices.Equal(got, []string{"MSFT"}) {
+		t.Fatalf("start requested symbols = %v, want only missing MSFT", got)
+	}
+	quotes, err := monitor.Snapshot(context.Background(), false)
+	if err != nil || len(quotes) != 2 {
+		t.Fatalf("start snapshot = %v, error = %v", quotes, err)
+	}
+}
+
 func TestSnapshotsOwnIndependentPricesAndConcurrentCallsAreSafe(t *testing.T) {
 	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
 		return response(t, request, quoteResponse("AAPL", "Apple", "USD", 42)), nil
@@ -392,6 +459,14 @@ func TestStaleFetchDoesNotReplaceNewSymbolsAndCommandsRemainResponsive(t *testin
 		t.Fatal("periodic request did not reach transport")
 	}
 	// Actor must serve cached reads and accept a new symbol set while HTTP is blocked.
+	for {
+		select {
+		case <-updates:
+		default:
+			goto updatesDrained
+		}
+	}
+updatesDrained:
 	quotes, err := monitor.Snapshot(context.Background(), false)
 	if err != nil || len(quotes) != 1 || quotes[0].Symbol != "OLD" {
 		t.Fatalf("responsive cached snapshot = %v, error = %v", quotes, err)
@@ -479,14 +554,22 @@ func TestMetadataOnlyPeriodicUpdateIsPublishedAndStopJoins(t *testing.T) {
 	if err := monitor.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case update := <-updates:
-		if update.Name != "Apple Inc." || update.QuotePrice == nil || update.QuotePrice.Price != 42 {
-			t.Fatalf("metadata update = %+v", update)
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case update := <-updates:
+			if update.Name != "Apple Inc." {
+				continue
+			}
+			if update.QuotePrice == nil || update.QuotePrice.Price != 42 {
+				t.Fatalf("metadata update = %+v", update)
+			}
+			goto metadataUpdateReceived
+		case <-deadline:
+			t.Fatal("metadata-only update was suppressed")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("metadata-only update was suppressed")
 	}
+metadataUpdateReceived:
 	if err := monitor.Stop(); err != nil {
 		t.Fatal(err)
 	}
