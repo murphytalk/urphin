@@ -225,11 +225,6 @@ func Run(ctx context.Context, app setup.AppCtx, marketData mktdata.MktData) (err
 	} else {
 		slog.Warn("command history disabled", "error", homeErr)
 	}
-	defer func() {
-		if m.commandHistory != nil {
-			err = errors.Join(err, m.commandHistory.Persist())
-		}
-	}()
 	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	return err
 }
@@ -318,9 +313,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var resultAlertCmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.BackgroundColorMsg:
-		if !m.portfolioReady {
-			return m, nil
-		}
 		m.terminalDark = msg.IsDark()
 		styles := theme.BuildMarketStyles(m.app.Styles, m.marketResolver, m.terminalDark, true)
 		m.watchlist.SetStyles(styles)
