@@ -1,6 +1,7 @@
 package types
 
 import (
+	"math"
 	"strings"
 	"time"
 )
@@ -116,6 +117,20 @@ type QuotePrice struct {
 	PriceDayLow    float64
 	Change         float64
 	ChangePercent  float64
+}
+
+// Usable returns true when the price is a valid, positive, finite number.
+// Certain asset classes (mutual funds, options, futures, bonds, metals, crypto)
+// may have prices that are not meaningful for display; callers should check
+// Usable before using the price for comparison or display.
+func (qp QuotePrice) Usable(class AssetClass) bool {
+	 switch class {
+	 case AssetClassMutualFund, AssetClassOption, AssetClassFutures,
+	     AssetClassBond, AssetClassMetal, AssetClassCryptocurrency:
+		 return qp.Price > 0
+	 default:
+		 return qp.Price > 0 && !math.IsNaN(qp.Price) && !math.IsInf(qp.Price, 0)
+	 }
 }
 
 type QuoteExtended struct {

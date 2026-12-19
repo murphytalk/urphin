@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,6 +25,7 @@ type AppCtx struct {
 	Db                 databackend.DataBackend // initialized in setup, used by app
 	Watchlists         []databackend.Watchlist
 	MktData            mktdata.MktData
+	GetLastPrice       func(context.Context, []string) (map[string]float64, error)
 	OnMarketDataUpdate func()
 	Dashboard          *dashboard.Service
 }

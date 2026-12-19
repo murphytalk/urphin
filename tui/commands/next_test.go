@@ -54,8 +54,8 @@ func TestNextParseAndRegistration(t *testing.T) {
 
 func TestNextUsesSheetTargetsBackendSharesAndCurrentPrices(t *testing.T) {
 	t.Setenv("OVERSPEND", "0.1")
-	setPosPrices(t, map[string]float64{"AAA": 100, "BBB": 100})
 	app := &setup.AppCtx{
+		GetLastPrice: posPrices(map[string]float64{"AAA": 100, "BBB": 100}),
 		Cfg: &c.Config{App: c.AppCfg{
 			Google: &c.GoogleCfg{ServiceAccountFile: "test.json", PortfolioSheetID: "test-sheet"},
 		}},
@@ -97,7 +97,7 @@ func TestNextUsesSheetTargetsBackendSharesAndCurrentPrices(t *testing.T) {
 			t.Fatal("position lookup must include all brokers")
 		}
 	}
-	SetCommandContext(nil)
+	app.GetLastPrice = nil
 	app.MktData = &posMarketData{prices: map[string]float64{"AAA": 100, "BBB": 100}}
 	result, err := cmd.ExecuteTUI(t.Context(), app, args)
 	if err != nil || result.Table == nil || result.Content != "Investment Budget: $2,000.00" ||
@@ -109,5 +109,18 @@ func TestNextUsesSheetTargetsBackendSharesAndCurrentPrices(t *testing.T) {
 	fallback, err := cmd.plan(t.Context(), app, args)
 	if err != nil || fallback.Rows[0].AllocationBefore != 4000.0/10100 {
 		t.Fatalf("sheet shares fallback = %+v, %v", fallback, err)
+	}
+}
+
+func TestPriceAllocationHoldingsDeduplicatesSymbols(t *testing.T) {
+	holdings := []fin.NextHolding{{Symbol: "AAA"}, {Symbol: "AAA"}}
+	app := &setup.AppCtx{GetLastPrice: posPrices(map[string]float64{"AAA": 10})}
+	if err := priceAllocationHoldings(t.Context(), app, holdings, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, holding := range holdings {
+		if holding.Price != 10 {
+			t.Fatalf("holding price = %v", holding.Price)
+		}
 	}
 }

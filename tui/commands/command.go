@@ -8,14 +8,5 @@ import (
 
 type Command = registry.Command
 
-type CommandContext struct {
-	GetLastPrice func(context.Context, []string) (map[string]float64, error)
-}
-
-var (
-	cmdCtx CommandContext
-)
-
-func SetCommandContext(getLastPrice func(context.Context, []string) (map[string]float64, error)) {
-	cmdCtx = CommandContext{GetLastPrice: getLastPrice}
-}
+// GetLastPrice resolves one-shot prices for CLI commands; set on setup.AppCtx.
+type GetLastPrice = func(context.Context, []string) (map[string]float64, error)

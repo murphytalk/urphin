@@ -50,12 +50,10 @@ func TestRebalanceReportsBothStrategiesWithSharedPortfolioInputs(t *testing.T) {
 			{"ZZZ", "0%", "0"},
 		}, nil
 	}})
-	old := cmdCtx
-	t.Cleanup(func() { cmdCtx = old })
-	SetCommandContext(func(context.Context, []string) (map[string]float64, error) {
-		return map[string]float64{"AAA": 100, "BBB": 100}, errors.New("no quote for ZZZ")
-	})
 	app := &setup.AppCtx{
+		GetLastPrice: func(context.Context, []string) (map[string]float64, error) {
+			return map[string]float64{"AAA": 100, "BBB": 100}, errors.New("no quote for ZZZ")
+		},
 		Cfg: &c.Config{App: c.AppCfg{
 			Google: &c.GoogleCfg{ServiceAccountFile: "key.json", PortfolioSheetID: "test-sheet"},
 		}},
@@ -76,7 +74,7 @@ func TestRebalanceReportsBothStrategiesWithSharedPortfolioInputs(t *testing.T) {
 		len(plan.Rows) != 2 || plan.Rows[0].SellShares != 1.5 || plan.Rows[1].FractionalBuyShares != 1.5 {
 		t.Fatalf("unexpected JSON: %s", output)
 	}
-	SetCommandContext(nil)
+	app.GetLastPrice = nil
 	app.MktData = &posMarketData{prices: map[string]float64{"AAA": 100, "BBB": 100, "ZZZ": 0}}
 	result, err := RunTUI(t.Context(), app, "REBALANCE", nil)
 	if err != nil {

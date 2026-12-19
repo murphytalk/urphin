@@ -216,13 +216,7 @@ func run() (code int) {
 		defer databackend.Close(context.Background())
 		ctx.Db = databackend
 		cachePath := ctx.Cfg.App.Cache
-		getLastPrices, err := resolveOneShotMktDataFeed(ctx.Cfg.App.MktDataFeed, mktDataFeedOverride, ctx.Cfg.Alpaca, cachePath)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		commands.SetCommandContext(getLastPrices)
-		defer commands.SetCommandContext(nil)
+		ctx.GetLastPrice = resolveOneShotMktDataFeed(ctx.Cfg.App.MktDataFeed, mktDataFeedOverride, ctx.Cfg.Alpaca, cachePath)
 
 		err = runOneCommand(cmdLine)
 		if err != nil {
@@ -231,7 +225,6 @@ func run() (code int) {
 		}
 		return 0
 	}
-	commands.SetCommandContext(nil)
 
 	// build settingsPath : take the directory of cfgPath
 	// populate default settings if settings.yaml does not exist and saves it
@@ -363,20 +356,22 @@ func connectBackend() (databackend.DataBackend, error) {
 	return data.ConnectToDataBackend(fields[0], name, ctx.Cfg)
 }
 
-func resolveOneShotMktDataFeed(feed c.QuoteSource, override string, credentials c.KeySecretCfg, cachePath string) (func(context.Context, []string) (map[string]float64, error), error) {
-	if override != "" {
-		feed = c.QuoteSource(override)
-	}
-	if feed == "" {
-		feed = "yahoo"
-	}
-	switch feed {
-	case "yahoo":
-		return func(requestCtx context.Context, tickers []string) (map[string]float64, error) {
+// resolveOneShotMktDataFeed returns a lazy resolver: the feed is validated and
+// contacted only when a command actually requests prices, so non-price -C
+// commands work under any configured mkt-data-feed.
+func resolveOneShotMktDataFeed(feed c.QuoteSource, override string, credentials c.KeySecretCfg, cachePath string) func(context.Context, []string) (map[string]float64, error) {
+	return func(requestCtx context.Context, tickers []string) (map[string]float64, error) {
+		resolved := feed
+		if override != "" {
+			resolved = c.QuoteSource(override)
+		}
+		if resolved == "" {
+			resolved = "yahoo"
+		}
+		switch resolved {
+		case "yahoo":
 			return mktdata.YahooGetLastPrices(requestCtx, tickers, cachePath, ctx.Cfg.App.RandomMktData)
-		}, nil
-	case "alpaca":
-		return func(requestCtx context.Context, tickers []string) (map[string]float64, error) {
+		case "alpaca":
 			var alpacaErr error
 			if credentials.Key == "" || credentials.Secret == "" {
 				alpacaErr = errors.New("Alpaca API key and secret are required")
@@ -397,8 +392,8 @@ func resolveOneShotMktDataFeed(feed c.QuoteSource, override string, credentials 
 				)
 			}
 			return prices, nil
-		}, nil
-	default:
-		return nil, fmt.Errorf("invalid one-shot market-data feed %q: expected yahoo or alpaca", feed)
+		default:
+			return nil, fmt.Errorf("invalid one-shot market-data feed %q: expected yahoo or alpaca", resolved)
+		}
 	}
 }
