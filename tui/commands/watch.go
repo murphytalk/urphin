@@ -78,16 +78,13 @@ func (w *WatchCmd) Execute(ctx context.Context, appCtx *setup.AppCtx, args map[s
 
 	prices := make(map[string]float64, len(tickers))
 	if len(tickers) > 0 {
-		if cmdCtx.GetLastPrice == nil {
-			return "", fmt.Errorf("get last prices for tickers %v: command context is not configured", tickers)
-		}
-		prices, err = cmdCtx.GetLastPrice(ctx, tickers)
+		prices, err = fetchPositionPrices(ctx, appCtx, tickers)
 		if err != nil {
-			return "", fmt.Errorf("get last prices for tickers %v: %w", tickers, err)
+			return "", fmt.Errorf("fetch position prices for tickers %v: %w", tickers, err)
 		}
 		for _, ticker := range tickers {
-			if _, exists := prices[ticker]; !exists {
-				return "", fmt.Errorf("get last price for ticker %q: no price returned", ticker)
+			if _, exist := prices[ticker]; !exist {
+				return "", fmt.Errorf("fetch price for ticker %q: no price returned", ticker)
 			}
 		}
 	}

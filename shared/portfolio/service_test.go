@@ -140,10 +140,19 @@ func TestRefreshPreservesLastSnapshotOnFailure(t *testing.T) {
 
 func TestMergeQuoteRetainsPriceAndCurrency(t *testing.T) {
 	quotes := map[string]c.AssetQuote{}
-	MergeQuote(quotes, c.QuoteUpdate{Symbol: "A", Currency: c.Currency{FromCurrencyCode: "EUR"}, QuotePrice: &c.QuotePrice{Price: 100}})
+	MergeQuote(quotes, c.QuoteUpdate{Symbol: "A", Currency: c.Currency{FromCurrencyCode: "EUR"}, QuotePrice: &c.QuotePrice{Price: 100}, Meta: c.Meta{SymbolInSourceAPI: "A.Yahoo"}})
 	got := MergeQuote(quotes, c.QuoteUpdate{Symbol: "A", Fundamental: &c.Fundamental{Sector: "Energy"}})
 	if got.QuotePrice.Price != 100 || got.Currency.FromCurrencyCode != "EUR" || got.Fundamental.Sector != "Energy" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestMergeQuoteZeroPriceUpdatePreservesPriorState(t *testing.T) {
+	quotes := map[string]c.AssetQuote{}
+	MergeQuote(quotes, c.QuoteUpdate{Symbol: "A", Currency: c.Currency{FromCurrencyCode: "EUR"}, QuotePrice: &c.QuotePrice{Price: 100}, Meta: c.Meta{SymbolInSourceAPI: "A.Yahoo"}, Exchange: c.Exchange{Name: "XNYS"}, QuoteExtended: c.QuoteExtended{Volume: 500}})
+	got := MergeQuote(quotes, c.QuoteUpdate{Symbol: "A", QuotePrice: &c.QuotePrice{}})
+	if got.QuotePrice.Price != 100 || got.Currency.FromCurrencyCode != "EUR" || got.Exchange.Name != "XNYS" || got.QuoteExtended.Volume != 500 || got.Meta.SymbolInSourceAPI != "A.Yahoo" {
+		t.Fatalf("zero-priced update wiped prior state: %+v", got)
 	}
 }
 

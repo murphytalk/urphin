@@ -277,6 +277,11 @@ func MergeQuote(quotes map[string]c.AssetQuote, update c.QuoteUpdate) c.AssetQuo
 	var previous *c.AssetQuote
 	if exists {
 		previous = &prior
+		// Null unusable prices before metadata preservation so zero-priced updates
+		// keep prior.Meta/Exchange/QuoteExtended instead of wiping them (P3.2).
+		if update.QuotePrice != nil && (update.QuotePrice.Price <= 0 || math.IsNaN(update.QuotePrice.Price) || math.IsInf(update.QuotePrice.Price, 0)) {
+			update.QuotePrice = nil
+		}
 		if update.Name == "" {
 			update.Name = prior.Name
 		}
@@ -303,9 +308,6 @@ func MergeQuote(quotes map[string]c.AssetQuote, update c.QuoteUpdate) c.AssetQuo
 				update.QuoteFutures = prior.QuoteFutures
 			}
 		}
-	}
-	if p := update.QuotePrice; p != nil && (p.Price <= 0 || math.IsNaN(p.Price) || math.IsInf(p.Price, 0)) {
-		update.QuotePrice = nil
 	}
 	quote, _ := update.ToAssetQuote(previous)
 	quotes[quote.Symbol] = quote

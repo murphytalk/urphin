@@ -252,13 +252,7 @@ func executeWatchForTest(t *testing.T, backend databackend.DataBackend, args map
 	})
 }
 
-func executeWatchWithPriceForTest(t *testing.T, backend databackend.DataBackend, args map[string]string, jsonOutput bool, getLastPrice func(context.Context, []string) (map[string]float64, error)) (string, error) {
+func executeWatchWithPriceForTest(t *testing.T, backend databackend.DataBackend, args map[string]string, jsonOutput bool, getLastPrice GetLastPrice) (string, error) {
 	t.Helper()
-	oldCommandContext := cmdCtx
-	SetCommandContext(getLastPrice)
-	defer func() {
-		cmdCtx = oldCommandContext
-	}()
-
-	return (&WatchCmd{}).Execute(context.Background(), &setup.AppCtx{Db: backend}, args, jsonOutput)
+	return (&WatchCmd{}).Execute(context.Background(), &setup.AppCtx{Db: backend, GetLastPrice: getLastPrice}, args, jsonOutput)
 }

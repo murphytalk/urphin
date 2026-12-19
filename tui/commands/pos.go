@@ -161,8 +161,8 @@ func validPositionPrice(price float64) bool {
 }
 
 func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (map[string]float64, error) {
-	if cmdCtx.GetLastPrice != nil {
-		prices, err := cmdCtx.GetLastPrice(ctx, symbols)
+	if app.GetLastPrice != nil {
+		prices, err := app.GetLastPrice(ctx, symbols)
 		if err != nil {
 			return prices, err
 		}
@@ -196,7 +196,9 @@ func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []strin
 				if !ok {
 					return nil, fmt.Errorf("price subscription closed before all quotes arrived")
 				}
-				prices[quote.Symbol] = quote.QuotePrice.Price
+		if quote.QuotePrice != nil && quote.QuotePrice.Usable(quote.Class) {
+			prices[quote.Symbol] = quote.QuotePrice.Price
+		}
 			}
 		}
 	}

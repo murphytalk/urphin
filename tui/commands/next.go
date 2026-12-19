@@ -98,9 +98,13 @@ func priceAllocationHoldings(ctx context.Context, app *setup.AppCtx, holdings []
 	if len(holdings) == 0 {
 		return nil
 	}
-	symbols := make([]string, len(holdings))
-	for i, holding := range holdings {
-		symbols[i] = holding.Symbol
+	symbols := make([]string, 0, len(holdings))
+	seen := make(map[string]struct{}, len(holdings))
+	for _, holding := range holdings {
+		if _, ok := seen[holding.Symbol]; !ok {
+			seen[holding.Symbol] = struct{}{}
+			symbols = append(symbols, holding.Symbol)
+		}
 	}
 	getPrices := positionPrices
 	if allowMissing {
@@ -113,8 +117,8 @@ func priceAllocationHoldings(ctx context.Context, app *setup.AppCtx, holdings []
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for i, symbol := range symbols {
-		if price := prices[symbol]; validPositionPrice(price) {
+	for i := range holdings {
+		if price := prices[holdings[i].Symbol]; validPositionPrice(price) {
 			holdings[i].Price = price
 		}
 	}

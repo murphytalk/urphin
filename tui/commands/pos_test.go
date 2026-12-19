@@ -43,11 +43,8 @@ func (b *posTestBackend) CalculatePositionAndVWAP(_ context.Context, broker *str
 	return databackend.PositionWithAssetRatio{Pos: b.positions[symbol]}, b.err
 }
 
-func setPosPrices(t *testing.T, prices map[string]float64) {
-	t.Helper()
-	old := cmdCtx
-	t.Cleanup(func() { cmdCtx = old })
-	SetCommandContext(func(context.Context, []string) (map[string]float64, error) { return prices, nil })
+func posPrices(prices map[string]float64) GetLastPrice {
+	return func(context.Context, []string) (map[string]float64, error) { return prices, nil }
 }
 
 func TestPosFiltersSortsAndPreservesUpstreamCalculations(t *testing.T) {
@@ -60,15 +57,13 @@ func TestPosFiltersSortsAndPreservesUpstreamCalculations(t *testing.T) {
 			"DUST":  {Sym: "DUST", Shares: -1e-3},
 		},
 	}
-	old := cmdCtx
-	t.Cleanup(func() { cmdCtx = old })
-	SetCommandContext(func(_ context.Context, symbols []string) (map[string]float64, error) {
+	app := &setup.AppCtx{Db: b, GetLastPrice: func(_ context.Context, symbols []string) (map[string]float64, error) {
 		if !reflect.DeepEqual(symbols, []string{"ZZZ", "SHORT", "AAA"}) {
 			t.Fatalf("quoted excluded holdings: %v", symbols)
 		}
 		return map[string]float64{"ZZZ": 120, "AAA": 12, "SHORT": 10}, nil
-	})
-	output, err := RunCmd(context.Background(), &setup.AppCtx{Db: b}, "POS", map[string]string{"broker": "B1"}, true)
+	}}
+	output, err := RunCmd(context.Background(), app, "POS", map[string]string{"broker": "B1"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +91,8 @@ func TestPosFiltersSortsAndPreservesUpstreamCalculations(t *testing.T) {
 }
 
 func TestPosTickerBypassesSymbolScan(t *testing.T) {
-	setPosPrices(t, map[string]float64{"AAA": 15})
 	b := &posTestBackend{positions: map[string]databackend.Position{"AAA": {Sym: "AAA", Ccy: "USD", Shares: 1}}}
-	_, _, err := (&PosCmd{}).positions(context.Background(), &setup.AppCtx{Db: b}, map[string]string{"ticker": "AAA"})
+	_, _, err := (&PosCmd{}).positions(context.Background(), &setup.AppCtx{Db: b, GetLastPrice: posPrices(map[string]float64{"AAA": 15})}, map[string]string{"ticker": "AAA"})
 	if err != nil || b.symbolCalls != 0 || len(b.brokers) != 1 || b.brokers[0] != nil {
 		t.Fatalf("ticker lookup: %+v, %v", b, err)
 	}
@@ -126,23 +120,19 @@ func TestPosEmptyAndErrorResults(t *testing.T) {
 func TestPosRejectsMissingOrInvalidPrices(t *testing.T) {
 	for _, price := range []float64{0, -1, math.NaN(), math.Inf(1)} {
 		t.Run("invalid", func(t *testing.T) {
-			setPosPrices(t, map[string]float64{"AAA": price})
-			if _, err := positionPrices(context.Background(), &setup.AppCtx{}, []string{"AAA", "MISSING"}); err == nil {
+			if _, err := positionPrices(context.Background(), &setup.AppCtx{GetLastPrice: posPrices(map[string]float64{"AAA": price})}, []string{"AAA", "MISSING"}); err == nil {
 				t.Fatal("invalid quote became numeric valuation")
 			}
 		})
 	}
 	t.Run("missing", func(t *testing.T) {
-		setPosPrices(t, map[string]float64{"AAA": 1})
-		if _, err := positionPrices(context.Background(), &setup.AppCtx{}, []string{"MISSING"}); err == nil {
+		if _, err := positionPrices(context.Background(), &setup.AppCtx{GetLastPrice: posPrices(map[string]float64{"AAA": 1})}, []string{"MISSING"}); err == nil {
 			t.Fatal("missing quote became zero")
 		}
 	})
 	t.Run("provider error", func(t *testing.T) {
-		setPosPrices(t, nil)
 		boom := errors.New("quote provider failed")
-		SetCommandContext(func(context.Context, []string) (map[string]float64, error) { return nil, boom })
-		if _, err := positionPrices(context.Background(), &setup.AppCtx{}, []string{"AAA"}); !errors.Is(err, boom) {
+		if _, err := positionPrices(context.Background(), &setup.AppCtx{GetLastPrice: func(context.Context, []string) (map[string]float64, error) { return nil, boom }}, []string{"AAA"}); !errors.Is(err, boom) {
 			t.Fatalf("price error = %v", err)
 		}
 	})
@@ -171,9 +161,6 @@ func (m *posMarketData) Subscribe(symbols []string) (*mktdata.Subscription, erro
 }
 
 func TestPosUsesTUIMarketDataAndCancelsMissingQuoteWait(t *testing.T) {
-	old := cmdCtx
-	SetCommandContext(nil)
-	t.Cleanup(func() { cmdCtx = old })
 	market := &posMarketData{prices: map[string]float64{"AAA": 25}}
 	prices, err := positionPrices(context.Background(), &setup.AppCtx{MktData: market}, []string{"AAA"})
 	if err != nil || prices["AAA"] != 25 {
@@ -197,12 +184,11 @@ func TestPosUsesTUIMarketDataAndCancelsMissingQuoteWait(t *testing.T) {
 
 func TestPosInteractiveTableMatchesUpstreamColumnsAndFormatting(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
-	setPosPrices(t, map[string]float64{"AAA": 1200, "BBB": 5})
 	b := &posTestBackend{symbols: []string{"AAA", "BBB"}, positions: map[string]databackend.Position{
 		"AAA": {Sym: "AAA", Ccy: "JPY", Shares: 2, VWAP: 1000, AvgCost: 990, Liquidated: -1980, TotalFee: 5},
 		"BBB": {Sym: "BBB", Ccy: "HKD", Shares: 2, VWAP: 10, AvgCost: 10, Liquidated: -20},
 	}}
-	result, err := RunTUI(context.Background(), &setup.AppCtx{Db: b, Styles: theme.BuildStyles(theme.Default(), "")}, "POS", nil)
+	result, err := RunTUI(context.Background(), &setup.AppCtx{Db: b, GetLastPrice: posPrices(map[string]float64{"AAA": 1200, "BBB": 5}), Styles: theme.BuildStyles(theme.Default(), "")}, "POS", nil)
 	if err != nil || result.Table == nil || result.Content != positionTitle {
 		t.Fatalf("TUI result = %+v, %v", result, err)
 	}
@@ -239,7 +225,6 @@ func TestPosInteractiveTableMatchesUpstreamColumnsAndFormatting(t *testing.T) {
 }
 
 func TestPosFileBackendFiltersStockAndETF(t *testing.T) {
-	setPosPrices(t, map[string]float64{"AAA": 15, "BBB": 25})
 	path := filepath.Join(t.TempDir(), "positions.yaml")
 	input := `tx:
   Stock:
@@ -260,7 +245,7 @@ func TestPosFileBackendFiltersStockAndETF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, _, err := (&PosCmd{}).positions(context.Background(), &setup.AppCtx{Db: backend}, map[string]string{"broker": "B1"})
+	rows, _, err := (&PosCmd{}).positions(context.Background(), &setup.AppCtx{Db: backend, GetLastPrice: posPrices(map[string]float64{"AAA": 15, "BBB": 25})}, map[string]string{"broker": "B1"})
 	if err != nil || len(rows) != 2 || rows[0].Sym != "BBB" || rows[1].Shares != 2 || rows[1].VWAP != 10.5 || rows[1].MarketProfit != 8 {
 		t.Fatalf("file positions = %+v, %v", rows, err)
 	}
@@ -277,9 +262,6 @@ func (*posQuoteFeed) Snapshot(context.Context, bool) ([]c.QuoteUpdate, error) {
 }
 
 func TestPosFetchesMissingTUIQuoteThroughExistingService(t *testing.T) {
-	old := cmdCtx
-	SetCommandContext(nil)
-	t.Cleanup(func() { cmdCtx = old })
 	service := mktdata.NewMktData()
 	service.RegisterMktDataFeed(c.QuoteSourceYahoo, &posQuoteFeed{})
 	if err := service.Start(mktdata.MktDataConfig{CachePath: filepath.Join(t.TempDir(), "cache.json"), Cfg: &c.Config{App: c.AppCfg{MktDataFeed: c.QuoteSourceYahoo}}}); err != nil {
@@ -301,11 +283,10 @@ func (posOtherProfit) Name() string                   { return "Bonus" }
 func (p posOtherProfit) Profit(ticker string) float64 { return p[ticker] }
 
 func TestPosOtherProfitControlsColumnsAndValuation(t *testing.T) {
-	setPosPrices(t, map[string]float64{"AAA": 120})
 	backend := &posTestBackend{symbols: []string{"AAA"}, positions: map[string]databackend.Position{
 		"AAA": {Sym: "AAA", Ccy: "USD", Shares: 10, VWAP: 100, AvgCost: 90, Liquidated: -900, TotalFee: 5},
 	}}
-	app := &setup.AppCtx{Db: backend, Styles: theme.BuildStyles(theme.Default(), "")}
+	app := &setup.AppCtx{Db: backend, GetLastPrice: posPrices(map[string]float64{"AAA": 120}), Styles: theme.BuildStyles(theme.Default(), "")}
 	for _, profit := range []float64{30, 0, -30} {
 		t.Run(fmt.Sprint(profit), func(t *testing.T) {
 			loads := 0
@@ -345,9 +326,8 @@ func TestPosOtherProfitControlsColumnsAndValuation(t *testing.T) {
 }
 
 func TestPosWithoutOtherProfitHidesExtraColumnsAndJSONFields(t *testing.T) {
-	setPosPrices(t, map[string]float64{"AAA": 120})
 	backend := &posTestBackend{symbols: []string{"AAA"}, positions: map[string]databackend.Position{"AAA": {Sym: "AAA", Shares: 10, AvgCost: 90}}}
-	app := &setup.AppCtx{Db: backend, Styles: theme.BuildStyles(theme.Default(), "")}
+	app := &setup.AppCtx{Db: backend, GetLastPrice: posPrices(map[string]float64{"AAA": 120}), Styles: theme.BuildStyles(theme.Default(), "")}
 	for _, cmd := range []*PosCmd{{}, {LoadOtherProfit: func(context.Context, databackend.DataBackend) (fin.OtherProfit, error) { return nil, nil }}} {
 		output, err := cmd.Execute(context.Background(), app, nil, true)
 		if err != nil {

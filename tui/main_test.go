@@ -94,18 +94,20 @@ func TestResolveOneShotMktDataFeed(t *testing.T) {
 		{input: "other", wantErr: true},
 	} {
 		t.Run(string(test.input)+"/"+test.override, func(t *testing.T) {
-			getLastPrices, err := resolveOneShotMktDataFeed(test.input, test.override, c.KeySecretCfg{}, "")
-			if (err != nil) != test.wantErr {
-				t.Fatalf("resolveOneShotMktDataFeed(%q, %q) error = %v, wantErr %v", test.input, test.override, err, test.wantErr)
-			}
-			if (getLastPrices != nil) != test.want {
-				t.Fatalf("resolveOneShotMktDataFeed(%q, %q) returned function = %t, want %t", test.input, test.override, getLastPrices != nil, test.want)
+			// Feed validation is lazy: it must only fail when a command actually requests prices.
+			getLastPrices := resolveOneShotMktDataFeed(test.input, test.override, c.KeySecretCfg{}, "")
+			if getLastPrices == nil {
+				t.Fatal("resolveOneShotMktDataFeed returned nil function")
 			}
 			selected := string(test.input)
 			if test.override != "" {
 				selected = test.override
 			}
-			if selected == "" || selected == "yahoo" {
+			_, err := getLastPrices(context.Background(), nil)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("one-shot resolver(%q, %q) error = %v, wantErr %v", test.input, test.override, err, test.wantErr)
+			}
+			if !test.wantErr && (selected == "" || selected == "yahoo") {
 				prices, err := getLastPrices(context.Background(), nil)
 				if err != nil || len(prices) != 0 {
 					t.Errorf("Yahoo last-price function returned %v, %v; want empty prices and no error", prices, err)
