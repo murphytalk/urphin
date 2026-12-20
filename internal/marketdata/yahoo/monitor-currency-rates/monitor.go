@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -555,8 +556,9 @@ func (owner *rateOwner) fetchRates(ctx context.Context, currencies, pairs []stri
 }
 
 // fetchCurrencyBatch resolves from -> target rates into resolved (keyed by
-// keyFor) and the cache. On a batch error it splits the batch per symbol so
-// one broken currency cannot poison its peers.
+// keyFor) and the cache. A rate-limited or 5xx batch fails whole (splitting
+// would immediately fire N extra requests into the same limiter); other batch
+// errors split per symbol so one broken currency cannot poison its peers.
 func (owner *rateOwner) fetchCurrencyBatch(ctx context.Context, currencies []string, target string, keyFor func(from string) string, resolved c.CurrencyRates) ([]string, error) {
 	if len(currencies) == 0 {
 		return nil, nil
@@ -568,6 +570,10 @@ func (owner *rateOwner) fetchCurrencyBatch(ctx context.Context, currencies []str
 	if err == nil {
 		owner.storeCurrencyRates(rates, target, keyFor, resolved)
 		return nil, nil
+	}
+	var statusErr *unary.StatusError
+	if errors.As(err, &statusErr) && (statusErr.Code == http.StatusTooManyRequests || statusErr.Code >= 500) {
+		return slices.Clone(currencies), err
 	}
 	failed := make([]string, 0, len(currencies))
 	for _, currency := range currencies {
@@ -581,6 +587,9 @@ func (owner *rateOwner) fetchCurrencyBatch(ctx context.Context, currencies []str
 			continue
 		}
 		owner.storeCurrencyRates(single, target, keyFor, resolved)
+	}
+	if len(failed) == 0 {
+		return nil, nil
 	}
 	return failed, err
 }
