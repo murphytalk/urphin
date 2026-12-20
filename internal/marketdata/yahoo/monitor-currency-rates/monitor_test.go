@@ -647,3 +647,48 @@ func TestRateLimitedBatchFailsWholeWithoutSplit(t *testing.T) {
 		t.Fatalf("HTTP attempts = %d, want 1 (no immediate per-symbol split)", got)
 	}
 }
+
+func TestDecodeErrorBatchAndSplitRecoverViaBackoff(t *testing.T) {
+	var attempts atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		if attempts.Add(1) <= 3 {
+			// 1: EUR+GBP batch, 2: EUR split, 3: GBP split — all decode errors.
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("not json")), Request: request}, nil
+		}
+		query, _ := url.ParseQuery(request.URL.RawQuery)
+		quotes := make([]unary.ResponseQuote, 0)
+		for _, symbol := range strings.Split(query.Get("symbols"), ",") {
+			quotes = append(quotes, rateQuote(symbol, 1.3))
+		}
+		return response(t, request, quotes...), nil
+	})
+	requests := make(chan []string, 1)
+	updates := make(chan c.CurrencyRates, 2)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyRates: requests, ChanUpdateCurrencyRates: updates,
+		retryBaseDelay: 50 * time.Millisecond,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+	requests <- []string{"EUR", "GBP"}
+	deadline := time.After(2 * time.Second)
+	var rates c.CurrencyRates
+	for rates == nil {
+		select {
+		case r := <-updates:
+			if r["EUR"].Rate == 1.3 && r["GBP"].Rate == 1.3 {
+				rates = r
+			}
+		case <-time.After(10 * time.Millisecond):
+		case <-deadline:
+			t.Fatalf("backoff recovery did not republish: attempts=%d", attempts.Load())
+		}
+	}
+	if got := attempts.Load(); got < 4 {
+		t.Fatalf("HTTP attempts = %d, want batch + two splits + backoff retry", got)
+	}
+}
