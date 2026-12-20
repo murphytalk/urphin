@@ -272,16 +272,24 @@ func MergeQuote(quotes map[string]c.AssetQuote, update c.QuoteUpdate) c.AssetQuo
 	if update.Symbol == "" {
 		update.Symbol = update.Meta.SymbolInSourceAPI
 	}
+	prior, exists := quotes[update.Symbol]
+	var previous *c.AssetQuote
+	if exists {
+		previous = &prior
+		// Class decides which prices are usable, so inherit it before validation:
+		// a priced update that omits the class must not reset a prior futures
+		// symbol to cash and then reject its negative prices (Step 2.11).
+		if update.Class == 0 {
+			update.Class = prior.Class
+		}
+	}
 	// Null unusable prices before metadata preservation so zero/NaN-priced
 	// updates keep prior.Meta/Exchange/QuoteExtended instead of wiping them,
 	// and so new symbols never store an unusable price (P3.2, Step 2.3).
 	if update.QuotePrice != nil && !update.QuotePrice.Usable(update.Class) {
 		update.QuotePrice = nil
 	}
-	prior, exists := quotes[update.Symbol]
-	var previous *c.AssetQuote
 	if exists {
-		previous = &prior
 		if update.Name == "" {
 			update.Name = prior.Name
 		}
@@ -291,9 +299,6 @@ func MergeQuote(quotes map[string]c.AssetQuote, update c.QuoteUpdate) c.AssetQuo
 		if update.QuotePrice == nil {
 			if update.Meta == (c.Meta{}) {
 				update.Meta = prior.Meta
-			}
-			if update.Class == 0 {
-				update.Class = prior.Class
 			}
 			if update.Exchange == (c.Exchange{}) {
 				update.Exchange = prior.Exchange
