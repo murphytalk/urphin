@@ -411,6 +411,9 @@ func (owner *rateOwner) retryDue(now time.Time) {
 			continue
 		}
 		delete(owner.retryCurrencies, currency)
+		if owner.currencyRateCache.has(currency, now) {
+			continue
+		}
 		owner.pendingCurrencies[currency] = struct{}{}
 	}
 	for pair, entry := range owner.retryPairs {
@@ -418,6 +421,9 @@ func (owner *rateOwner) retryDue(now time.Time) {
 			continue
 		}
 		delete(owner.retryPairs, pair)
+		if owner.pairRateCache.has(pair, now) {
+			continue
+		}
 		owner.pendingPairs[pair] = struct{}{}
 	}
 	if len(owner.pendingCurrencies) > 0 || len(owner.pendingPairs) > 0 {
@@ -645,10 +651,15 @@ func (owner *rateOwner) finish(result fetchResult) {
 			owner.currencyRateCache.store(result.rates, now)
 			for currency := range result.rates {
 				owner.requestedCurrencies[currency] = struct{}{}
+				// A symbol that fetched successfully needs no pending retry.
+				delete(owner.retryCurrencies, currency)
 			}
 		}
 		if len(result.pairRates) > 0 {
 			owner.pairRateCache.store(result.pairRates, now)
+			for pair := range result.pairRates {
+				delete(owner.retryPairs, pair)
+			}
 		}
 		if result.err != nil {
 			for _, currency := range result.failedCurrencies {
