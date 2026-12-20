@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	databackend "github.com/murphytalk/urphin/data/backend"
 	c "github.com/murphytalk/urphin/internal"
+	mktdata "github.com/murphytalk/urphin/internal/marketdata"
 	"github.com/murphytalk/urphin/tui/setup"
 )
 
@@ -222,8 +224,32 @@ func TestWatchCommandRejectsUnusablePrice(t *testing.T) {
 	output, err := executeWatchWithPriceForTest(t, backend, map[string]string{}, true, func(context.Context, []string) (map[string]float64, error) {
 		return map[string]float64{"AAPL": 0}, nil
 	})
-	if err == nil || !strings.Contains(err.Error(), `"AAPL"`) {
-		t.Fatalf("Execute() error = %v, want unusable AAPL price error", err)
+	// The strict positionPrices path reports an unusable price; a key-existence
+	// check over fetchPositionPrices would report "no price returned" instead.
+	if err == nil || !strings.Contains(err.Error(), `no valid price returned for "AAPL"`) {
+		t.Fatalf("Execute() error = %v, want strict positionPrices error", err)
+	}
+	if output != "" {
+		t.Errorf("WATCH output = %q, want no output", output)
+	}
+}
+
+func TestWatchCommandRejectsStreamedUnusableQuote(t *testing.T) {
+	backend := &watchTestBackend{
+		shares:     map[string]float64{"AAPL": 2},
+		watchlists: []databackend.Watchlist{{Name: "Core", Tickers: []string{"AAPL"}}},
+	}
+	service := mktdata.NewMktData()
+	service.RegisterMktDataFeed(c.QuoteSourceYahoo, &posZeroQuoteFeed{symbol: "AAPL"})
+	if err := service.Start(mktdata.MktDataConfig{CachePath: filepath.Join(t.TempDir(), "cache.json"), Cfg: &c.Config{App: c.AppCfg{MktDataFeed: c.QuoteSourceYahoo}}}); err != nil {
+		t.Fatal(err)
+	}
+	defer service.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	output, err := (&WatchCmd{}).Execute(ctx, &setup.AppCtx{Db: backend, MktData: &posMarketData{MktData: service}}, map[string]string{}, true)
+	if err == nil || !strings.Contains(err.Error(), "no usable price for [AAPL]") {
+		t.Fatalf("Execute() error = %v, want unusable streamed quote error", err)
 	}
 	if output != "" {
 		t.Errorf("WATCH output = %q, want no output", output)
