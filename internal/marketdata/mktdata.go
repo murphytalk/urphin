@@ -192,7 +192,7 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 		prices: make(map[string]float64), fundamentals: make(map[string]Fundamental),
 		coveredSymbols: make(map[string]c.QuoteUpdate),
 		factories:      MktFeedFactoryMap{c.QuoteSourceAlpaca: alpacaFactory},
-		router:         newRouter(),
+		router:         newRouter(quoteQueueSize),
 		chanError:      make(chan error, errChanSize), chanQuotes: make(chan c.QuoteUpdate, quoteQueueSize),
 		chanRates:      make(chan c.CurrencyRates, quoteChanSize),
 		fxRequests:     make(chan []string, quoteChanSize),
