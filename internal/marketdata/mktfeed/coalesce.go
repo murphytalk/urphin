@@ -15,7 +15,7 @@ import (
 type CoalescingQueue[K cmp.Ordered, V any] struct {
 	mu      sync.Mutex
 	pending map[K]V
-	output  chan V
+	output  chan<- V
 	merge   func(existing, incoming V) V
 	notify  chan struct{}
 	stop    chan struct{}
@@ -28,7 +28,7 @@ type CoalescingQueue[K cmp.Ordered, V any] struct {
 // values until SetOutput provides one. The merge hook combines an incoming
 // value with the still-undelivered value for the same key; nil keeps the
 // incoming value.
-func NewCoalescingQueue[K cmp.Ordered, V any](output chan V, merge func(existing, incoming V) V) *CoalescingQueue[K, V] {
+func NewCoalescingQueue[K cmp.Ordered, V any](output chan<- V, merge func(existing, incoming V) V) *CoalescingQueue[K, V] {
 	q := &CoalescingQueue[K, V]{
 		pending: make(map[K]V), output: output, merge: merge,
 		notify: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}),
@@ -57,7 +57,7 @@ func (q *CoalescingQueue[K, V]) Deliver(key K, value V) {
 }
 
 // SetOutput swaps the pump's target channel; a nil channel parks values.
-func (q *CoalescingQueue[K, V]) SetOutput(output chan V) {
+func (q *CoalescingQueue[K, V]) SetOutput(output chan<- V) {
 	q.mu.Lock()
 	q.output = output
 	q.mu.Unlock()
@@ -74,7 +74,7 @@ func (q *CoalescingQueue[K, V]) Close() {
 }
 
 // take swaps out the pending values and returns the current output channel.
-func (q *CoalescingQueue[K, V]) take() (map[K]V, chan V) {
+func (q *CoalescingQueue[K, V]) take() (map[K]V, chan<- V) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	pending := q.pending
