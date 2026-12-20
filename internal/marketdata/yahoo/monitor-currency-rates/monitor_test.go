@@ -556,3 +556,93 @@ func TestFetchFailureCompletesWaitersWithError(t *testing.T) {
 		t.Fatal("setTarget waiter did not receive the fetch failure")
 	}
 }
+
+func TestFullySuccessfulSplitReportsNoError(t *testing.T) {
+	var attempts atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		if attempts.Add(1) == 1 {
+			// Malformed body: a decode error, not a status error, so the
+			// batch splits per symbol and every split succeeds.
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("not json")), Request: request}, nil
+		}
+		query, _ := url.ParseQuery(request.URL.RawQuery)
+		quotes := make([]unary.ResponseQuote, 0)
+		for _, symbol := range strings.Split(query.Get("symbols"), ",") {
+			quotes = append(quotes, rateQuote(symbol, 0.9))
+		}
+		return response(t, request, quotes...), nil
+	})
+	requests := make(chan []string, 1)
+	updates := make(chan c.CurrencyRates, 2)
+	errs := make(chan error, 1)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyRates: requests, ChanUpdateCurrencyRates: updates, ChanError: errs,
+		retryBaseDelay: 10 * time.Millisecond,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+	requests <- []string{"EUR", "GBP"}
+	select {
+	case rates := <-updates:
+		if rates["EUR"].Rate != 0.9 || rates["GBP"].Rate != 0.9 {
+			t.Fatalf("split rates = %+v, want EUR and GBP at 0.9", rates)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("successful split rates were not published")
+	}
+	select {
+	case err := <-errs:
+		t.Fatalf("fully successful split reported an error: %v", err)
+	default:
+	}
+	reply := make(chan error, 1)
+	monitor.commands <- command{kind: setTargetCommand, target: "USD", reply: reply}
+	select {
+	case err := <-reply:
+		if err != nil {
+			t.Fatalf("setTarget waiter error = %v, want nil after successful split", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("setTarget waiter was not completed")
+	}
+}
+
+func TestRateLimitedBatchFailsWholeWithoutSplit(t *testing.T) {
+	var attempts atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
+	})
+	requests := make(chan []string, 1)
+	updates := make(chan c.CurrencyRates, 1)
+	errs := make(chan error, 1)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyRates: requests, ChanUpdateCurrencyRates: updates, ChanError: errs,
+		retryBaseDelay: time.Hour,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+	requests <- []string{"EUR", "GBP", "JPY"}
+	select {
+	case err := <-errs:
+		if err == nil || !strings.Contains(err.Error(), "429") {
+			t.Fatalf("reported error = %v, want HTTP 429", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("rate-limited batch error was not reported")
+	}
+	// Backoff is far in the future and no split may have fired: exactly one
+	// HTTP request for the whole batch.
+	time.Sleep(100 * time.Millisecond)
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("HTTP attempts = %d, want 1 (no immediate per-symbol split)", got)
+	}
+}

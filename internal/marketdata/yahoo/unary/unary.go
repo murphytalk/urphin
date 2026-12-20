@@ -31,6 +31,14 @@ const (
 )
 
 // UnaryAPI handles concurrent Yahoo requests with one shared session.
+// StatusError is returned for non-200 Yahoo HTTP responses. Callers use it to
+// distinguish transport-status failures (rate limits, 5xx) from decode errors.
+type StatusError struct {
+	Code int
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("unexpected response: %d", e.Code) }
+
 type UnaryAPI struct {
 	owner *requestOwner
 }
@@ -447,7 +455,7 @@ func (u *requestOwner) getJSON(ctx context.Context, path string, query url.Value
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			return fmt.Errorf("unexpected response: %d", resp.StatusCode)
+			return &StatusError{Code: resp.StatusCode}
 		}
 		err = json.NewDecoder(resp.Body).Decode(result)
 		_ = resp.Body.Close()
