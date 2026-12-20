@@ -56,27 +56,60 @@ func (q *CoalescingQueue[K, V]) Deliver(key K, value V) {
 	}
 }
 
-// SetOutput swaps the pump's target channel; a nil channel parks values.
+// SetOutput swaps the pump's target channel; a nil channel parks values. A
+// non-nil channel wakes the pump so values parked under a nil output flush.
 func (q *CoalescingQueue[K, V]) SetOutput(output chan<- V) {
 	q.mu.Lock()
 	q.output = output
 	q.mu.Unlock()
+	if output == nil {
+		return
+	}
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
 }
 
-// Close stops the pump and waits for it. Undelivered values are dropped and
-// the output channel is left open for its owner to close.
+// Close stops the pump, flushes still-parked values into the output channel,
+// and waits for the pump to exit. Values beyond the remaining output-buffer
+// capacity (or parked with no output set) are dropped; the output channel
+// stays open for its owner to close.
 func (q *CoalescingQueue[K, V]) Close() {
 	q.mu.Lock()
 	q.closed = true
 	q.mu.Unlock()
 	q.once.Do(func() { close(q.stop) })
 	<-q.done
+	q.flush()
+}
+
+// flush moves parked values into the output channel without blocking. It runs
+// after the pump has exited, so the flush is the only sender.
+func (q *CoalescingQueue[K, V]) flush() {
+	q.mu.Lock()
+	pending := q.pending
+	q.pending = nil
+	output := q.output
+	q.mu.Unlock()
+	for _, key := range slices.Sorted(maps.Keys(pending)) {
+		select {
+		case output <- pending[key]:
+		default:
+			return
+		}
+	}
 }
 
 // take swaps out the pending values and returns the current output channel.
+// A nil output or an empty batch parks everything in place: the batch must
+// survive the pump iteration so a later SetOutput can still deliver it.
 func (q *CoalescingQueue[K, V]) take() (map[K]V, chan<- V) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.output == nil || len(q.pending) == 0 {
+		return nil, nil
+	}
 	pending := q.pending
 	q.pending = make(map[K]V)
 	return pending, q.output
@@ -88,10 +121,17 @@ func (q *CoalescingQueue[K, V]) pump() {
 		pending, output := q.take()
 		if len(pending) != 0 && output != nil {
 			for _, key := range slices.Sorted(maps.Keys(pending)) {
+				// Deliver whenever the buffer has room, even during shutdown;
+				// only a blocked send yields to stop, so a concurrent Close
+				// loses nothing the remaining buffer could hold.
 				select {
 				case output <- pending[key]:
-				case <-q.stop:
-					return
+				default:
+					select {
+					case output <- pending[key]:
+					case <-q.stop:
+						return
+					}
 				}
 			}
 		}

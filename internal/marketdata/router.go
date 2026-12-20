@@ -22,7 +22,8 @@ type router struct {
 	generations  map[c.QuoteSource]int
 	// pending parks future-generation updates per symbol so a burst overwrites
 	// stale ticks for the same symbol instead of crowding out other symbols
-	// (E2).
+	// (E2). Capacity bounds distinct parked symbols; ensureCapacity keeps it at
+	// or above the subscribed union so a demanded symbol is never dropped.
 	pending  map[c.QuoteSource]map[int]map[string]c.QuoteUpdate
 	capacity int
 	sequence uint64
@@ -37,6 +38,15 @@ func newRouter(capacity int) router {
 		versions: make(map[c.QuoteSource]map[string]quoteVersion), fundamentals: make(map[string]c.AssetQuote),
 		generations: make(map[c.QuoteSource]int), pending: make(map[c.QuoteSource]map[int]map[string]c.QuoteUpdate),
 		capacity: capacity,
+	}
+}
+
+// ensureCapacity grows pending so a generation change can park every demanded
+// symbol; the subscribed union can outgrow the configured queue size after
+// construction. Runs under Service.mu like every other router access.
+func (r *router) ensureCapacity(symbols int) {
+	if symbols > r.capacity {
+		r.capacity = symbols
 	}
 }
 
@@ -113,26 +123,30 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 }
 
 // mergePendingUpdates merges two parked future-generation updates for the same
-// symbol: the later arrival wins price-bearing fields while metadata omitted by
-// it is preserved from the earlier one, and the highest revision survives.
+// symbol. The update with the highest revision owns the price-bearing fields
+// (QuotePrice, QuoteExtended), so a stale burst tick cannot replace a newer
+// pending price while hiding behind its inflated revision; metadata omitted by
+// that update is preserved from the other one.
 func mergePendingUpdates(existing, incoming c.QuoteUpdate) c.QuoteUpdate {
-	if incoming.QuotePrice == nil {
-		incoming.QuotePrice = existing.QuotePrice
-	}
-	if incoming.Name == "" {
-		incoming.Name = existing.Name
-	}
+	price, other := incoming, existing
 	if existing.Revision > incoming.Revision {
-		incoming.Revision = existing.Revision
+		price, other = existing, incoming
 	}
-	incoming.Fundamental = mergeFundamental(incoming.Fundamental, existing.Fundamental)
-	if incoming.QuoteExtended.MarketCap == 0 {
-		incoming.QuoteExtended.MarketCap = existing.QuoteExtended.MarketCap
+	merged := price
+	if merged.QuotePrice == nil {
+		merged.QuotePrice = other.QuotePrice
 	}
-	if incoming.QuoteExtended.Volume == 0 {
-		incoming.QuoteExtended.Volume = existing.QuoteExtended.Volume
+	if merged.Name == "" {
+		merged.Name = other.Name
 	}
-	return incoming
+	merged.Fundamental = mergeFundamental(merged.Fundamental, other.Fundamental)
+	if merged.QuoteExtended.MarketCap == 0 {
+		merged.QuoteExtended.MarketCap = other.QuoteExtended.MarketCap
+	}
+	if merged.QuoteExtended.Volume == 0 {
+		merged.QuoteExtended.Volume = other.QuoteExtended.Volume
+	}
+	return merged
 }
 
 func (r *router) prune(union map[string]struct{}) {
