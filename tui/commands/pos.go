@@ -208,9 +208,10 @@ func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []strin
 				}
 				// The first update for a symbol decides it: a metadata-only or
 				// zero-priced quote ends the wait with an explicit error instead
-				// of hanging until the 30s timeout.
+				// of hanging until the 30s timeout. Commands use the classless
+				// rule so cached, one-shot, and streamed prices agree.
 				delete(pending, quote.Symbol)
-				if quote.QuotePrice != nil && quote.QuotePrice.Usable(quote.Class) {
+				if quote.QuotePrice != nil && c.UsablePrice(quote.QuotePrice.Price) {
 					prices[quote.Symbol] = quote.QuotePrice.Price
 				} else {
 					unusable = append(unusable, quote.Symbol)

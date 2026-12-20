@@ -292,6 +292,16 @@ func (f *posZeroQuoteFeed) Snapshot(context.Context, bool) ([]c.QuoteUpdate, err
 	return []c.QuoteUpdate{c.NewQuoteUpdate(c.AssetQuote{Symbol: f.symbol, QuoteSource: c.QuoteSourceYahoo, Class: c.AssetClassStock}, 0, 0)}, nil
 }
 
+type posNegativeFuturesFeed struct{ symbol string }
+
+func (*posNegativeFuturesFeed) Start(context.Context) error                     { return nil }
+func (*posNegativeFuturesFeed) Stop() error                                     { return nil }
+func (*posNegativeFuturesFeed) SetSymbols(context.Context, []string, int) error { return nil }
+func (*posNegativeFuturesFeed) SetQuoteUpdates(chan<- c.QuoteUpdate)            {}
+func (f *posNegativeFuturesFeed) Snapshot(context.Context, bool) ([]c.QuoteUpdate, error) {
+	return []c.QuoteUpdate{c.NewQuoteUpdate(c.AssetQuote{Symbol: f.symbol, QuoteSource: c.QuoteSourceYahoo, Class: c.AssetClassFutures, QuotePrice: c.QuotePrice{Price: -5}}, 0, 0)}, nil
+}
+
 func TestFetchPositionPricesRejectsUnusableQuotes(t *testing.T) {
 	t.Run("one-shot lookup drops unusable prices", func(t *testing.T) {
 		prices, err := fetchPositionPrices(context.Background(), &setup.AppCtx{
@@ -327,6 +337,20 @@ func TestFetchPositionPricesRejectsUnusableQuotes(t *testing.T) {
 		}
 		if errors.Is(err, context.DeadlineExceeded) || time.Since(started) > time.Second {
 			t.Fatalf("unusable quote waited for the timeout: %v", err)
+		}
+	})
+	t.Run("streamed negative futures quote is rejected like a cached one", func(t *testing.T) {
+		service := mktdata.NewMktData()
+		service.RegisterMktDataFeed(c.QuoteSourceYahoo, &posNegativeFuturesFeed{symbol: "ES"})
+		if err := service.Start(mktdata.MktDataConfig{CachePath: filepath.Join(t.TempDir(), "cache.json"), Cfg: &c.Config{App: c.AppCfg{MktDataFeed: c.QuoteSourceYahoo}}}); err != nil {
+			t.Fatal(err)
+		}
+		defer service.Stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, err := fetchPositionPrices(ctx, &setup.AppCtx{MktData: &posMarketData{MktData: service}}, []string{"ES"})
+		if err == nil || !strings.Contains(err.Error(), "no usable price for [ES]") {
+			t.Fatalf("streamed negative futures quote error = %v", err)
 		}
 	})
 }

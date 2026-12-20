@@ -119,7 +119,8 @@ type QuotePrice struct {
 	ChangePercent  float64
 }
 
-// Usable is the single canonical price-validity rule for every consumer.
+// Usable is the canonical price-validity rule for consumers that know the
+// asset class. Callers without a class use UsablePrice.
 // A price is usable when it is finite and non-zero: positive for all classes,
 // and negative additionally allowed for futures (marked-to-market rolls can
 // be negative). Zero is the "no price" sentinel carried by metadata-only

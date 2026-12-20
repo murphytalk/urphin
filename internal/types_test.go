@@ -10,6 +10,7 @@ func TestQuotePriceUsable(t *testing.T) {
 		name  string
 		class AssetClass
 	}{
+		{"cash", AssetClassCash},
 		{"stock", AssetClassStock},
 		{"etf", AssetClassETF},
 		{"mutualfund", AssetClassMutualFund},
@@ -19,6 +20,7 @@ func TestQuotePriceUsable(t *testing.T) {
 		{"metal", AssetClassMetal},
 		{"crypto", AssetClassCryptocurrency},
 		{"fx", AssetClassFx},
+		{"currency", AssetClassCurrency},
 	}
 	cases := []struct {
 		name  string
