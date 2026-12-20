@@ -124,3 +124,16 @@ func TestPriceAllocationHoldingsDeduplicatesSymbols(t *testing.T) {
 		}
 	}
 }
+
+func TestPriceAllocationHoldingsDeduplicatesStrictSymbols(t *testing.T) {
+	holdings := []fin.NextHolding{{Symbol: "AAA"}, {Symbol: "AAA"}}
+	app := &setup.AppCtx{GetLastPrice: posPrices(map[string]float64{"AAA": 10})}
+	if err := priceAllocationHoldings(t.Context(), app, holdings, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, holding := range holdings {
+		if holding.Price != 10 {
+			t.Fatalf("holding price = %v", holding.Price)
+		}
+	}
+}
