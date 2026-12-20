@@ -250,6 +250,10 @@ func (m *MonitorCurrencyRateYahoo) run() {
 		retryCurrencies: make(map[string]*retryEntry), retryPairs: make(map[string]*retryEntry),
 		results: make(chan fetchResult, 1),
 	}
+	// Periodic tick retries failed currencies/pairs at a bounded rate even
+	// when no new external requests arrive.
+	retryTick := time.NewTicker(fxRetryBaseDelay)
+	defer retryTick.Stop()
 	for {
 		var requests <-chan []string
 		var pairRequests <-chan []string
@@ -300,6 +304,8 @@ func (m *MonitorCurrencyRateYahoo) run() {
 		case <-refreshC:
 			owner.refreshTimer = nil
 			owner.refreshExpired(time.Now())
+		case <-retryTick.C:
+			owner.scheduleRetry()
 		case updates <- owner.pendingUpdate:
 			owner.pendingUpdate = nil
 		case errorUpdates <- nextError:
