@@ -206,6 +206,13 @@ func NewModel(ctx context.Context, app setup.AppCtx) (*Model, error) {
 	return m, nil
 }
 
+// runProgram is the tea program entry point, separable for tests that drive
+// Run's session lifecycle without a terminal.
+var runProgram = func(m *Model, ctx context.Context) error {
+	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	return err
+}
+
 // Run owns the UI session; the application owner starts/stops feeds and closes the backend.
 func Run(ctx context.Context, app setup.AppCtx, marketData mktdata.MktData) (err error) {
 	app.MktData = marketData
@@ -219,8 +226,7 @@ func Run(ctx context.Context, app setup.AppCtx, marketData mktdata.MktData) (err
 	}
 	m.startPortfolio()
 	attachCommandHistory(m)
-	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
-	return err
+	return runProgram(m, ctx)
 }
 
 func (m *Model) startPortfolio() {
