@@ -12,6 +12,15 @@ import (
 	"github.com/murphytalk/urphin/internal/marketdata/mktfeed"
 )
 
+// mergeCoalescedQuoteUpdates preserves the price of an undelivered update when
+// a metadata-only update for the same symbol arrives behind it.
+func mergeCoalescedQuoteUpdates(existing, incoming c.QuoteUpdate) c.QuoteUpdate {
+	if incoming.QuotePrice == nil {
+		incoming.QuotePrice = existing.QuotePrice
+	}
+	return incoming
+}
+
 const subscriptionChannelSize = 64
 
 type Subscription struct {
@@ -19,7 +28,11 @@ type Subscription struct {
 	symbols map[string]struct{}
 	visible []string
 	updates chan c.QuoteUpdate
-	closed  bool // guarded by service.mu
+	// outbound coalesces per symbol; its pump is the only sender on updates,
+	// so concurrent readers can never observe an older tick after a newer
+	// one (C3).
+	outbound *mktfeed.CoalescingQueue[string, c.QuoteUpdate]
+	closed   bool // guarded by service.mu
 }
 
 func (s *Subscription) Updates() <-chan c.QuoteUpdate { return s.updates }
@@ -80,11 +93,21 @@ func (s *Subscription) Replace(ctx context.Context, symbols, visible []string) (
 	return sub, err
 }
 
-func (s *Subscription) removeLocked() {
+// closeLocked stops outbound delivery, waits for the pump to exit, and closes
+// the update channel so readers observe the remaining buffer and then !ok.
+func (s *Subscription) closeLocked() {
+	if s.closed {
+		return
+	}
 	s.closed = true
+	s.outbound.Close()
+	close(s.updates)
+}
+
+func (s *Subscription) removeLocked() {
 	delete(s.service.subscribers, s)
 	slog.Debug("Market-data subscription closed", "symbol_count", len(s.symbols), "subscriber_count", len(s.service.subscribers))
-	close(s.updates)
+	s.closeLocked()
 	union := s.service.routingUnion()
 	for symbol := range s.symbols {
 		if _, remains := union[symbol]; !remains {
@@ -155,7 +178,9 @@ func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) 
 			return nil, nil, fmt.Errorf("visible symbol %q is not subscribed", symbol)
 		}
 	}
-	sub := &Subscription{service: m, symbols: members, visible: slices.Clone(visible), updates: make(chan c.QuoteUpdate, max(subscriptionChannelSize, len(members)))}
+	sub := &Subscription{service: m, symbols: members, visible: slices.Clone(visible), updates: make(chan c.QuoteUpdate, max(subscriptionChannelSize, len(members))),
+		outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](nil, mergeCoalescedQuoteUpdates)}
+	sub.outbound.SetOutput(sub.updates)
 	m.subscribers[sub] = struct{}{}
 	if old != nil {
 		old.removeLocked()
