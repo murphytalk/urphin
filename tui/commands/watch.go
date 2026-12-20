@@ -78,14 +78,9 @@ func (w *WatchCmd) Execute(ctx context.Context, appCtx *setup.AppCtx, args map[s
 
 	prices := make(map[string]float64, len(tickers))
 	if len(tickers) > 0 {
-		prices, err = fetchPositionPrices(ctx, appCtx, tickers)
+		prices, err = positionPrices(ctx, appCtx, tickers)
 		if err != nil {
 			return "", fmt.Errorf("fetch position prices for tickers %v: %w", tickers, err)
-		}
-		for _, ticker := range tickers {
-			if _, exist := prices[ticker]; !exist {
-				return "", fmt.Errorf("fetch price for ticker %q: no price returned", ticker)
-			}
 		}
 	}
 
