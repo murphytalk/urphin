@@ -85,7 +85,7 @@ func TestForwardedRatesAreIndependentSnapshots(t *testing.T) {
 
 func TestInMemoryRateCacheExpiresEntries(t *testing.T) {
 	now := time.Now()
-	cache := newRateCache()
+	cache := newRateCache(ttlCurrencyRates)
 	cache.store(c.CurrencyRates{
 		"EUR": {FromCurrency: "EUR", ToCurrency: "USD", Rate: 1.1},
 	}, now)
@@ -225,11 +225,12 @@ func TestPairRequestsPublishAndRetryFailedPairs(t *testing.T) {
 		return response(t, request, quotes...), nil
 	})
 	pairRequests := make(chan []string)
-	updates := make(chan c.CurrencyRates, 1)
+	updates := make(chan c.CurrencyRates, 2)
 	errors := make(chan error, 1)
 	monitor := NewMonitorCurrencyRateYahoo(Config{
 		Ctx: context.Background(), UnaryAPI: api,
 		ChanRequestCurrencyPairs: pairRequests, ChanUpdateCurrencyRates: updates, ChanError: errors,
+		retryBaseDelay: 5 * time.Millisecond,
 	})
 	monitor.SetTargetCurrency("USD")
 	if err := monitor.Start(); err != nil {
@@ -248,13 +249,16 @@ func TestPairRequestsPublishAndRetryFailedPairs(t *testing.T) {
 	}
 
 	pairRequests <- []string{"GBPCAD"}
-	select {
-	case rates := <-updates:
-		if rates["EURJPY"].Rate != 0.7 || rates["GBPCAD"].Rate != 0.7 {
-			t.Fatalf("retried rates = %+v, want EURJPY and GBPCAD", rates)
+	deadline := time.After(time.Second)
+	var sawEURJPY, sawGBPCAD bool
+	for !(sawEURJPY && sawGBPCAD) {
+		select {
+		case rates := <-updates:
+			sawEURJPY = sawEURJPY || rates["EURJPY"].Rate == 0.7
+			sawGBPCAD = sawGBPCAD || rates["GBPCAD"].Rate == 0.7
+		case <-deadline:
+			t.Fatalf("pair rates were not published after retry: EURJPY=%v GBPCAD=%v", sawEURJPY, sawGBPCAD)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("pair rates were not published after retry")
 	}
 	if got := attempts.Load(); got != 3 {
 		t.Fatalf("HTTP attempts = %d, want failed EURJPY plus retried EURJPY and GBPCAD", got)
@@ -330,5 +334,225 @@ func TestStopCompletesTargetChangeCaller(t *testing.T) {
 	case <-targetDone:
 	case <-time.After(time.Second):
 		t.Fatal("stopped target-change caller remained blocked")
+	}
+}
+
+func TestPairRequestsPublishWithoutPriorFailure(t *testing.T) {
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		query, _ := url.ParseQuery(request.URL.RawQuery)
+		quotes := make([]unary.ResponseQuote, 0)
+		for _, symbol := range strings.Split(query.Get("symbols"), ",") {
+			quotes = append(quotes, rateQuote(symbol, 0.7))
+		}
+		return response(t, request, quotes...), nil
+	})
+	pairRequests := make(chan []string, 1)
+	updates := make(chan c.CurrencyRates, 1)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyPairs: pairRequests, ChanUpdateCurrencyRates: updates,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+	pairRequests <- []string{"EURJPY"}
+	select {
+	case rates := <-updates:
+		if rates["EURJPY"].Rate != 0.7 {
+			t.Fatalf("pair rates = %+v, want EURJPY", rates)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first successful pair request did not publish")
+	}
+}
+
+func TestFailedCurrencyRequestRecoversViaScheduledRetry(t *testing.T) {
+	var attempts atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		if attempts.Add(1) == 1 {
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
+		}
+		return response(t, request, rateQuote("EURUSD=X", 1.1)), nil
+	})
+	requests := make(chan []string, 1)
+	updates := make(chan c.CurrencyRates, 2)
+	errs := make(chan error, 1)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyRates: requests, ChanUpdateCurrencyRates: updates, ChanError: errs,
+		retryBaseDelay: 10 * time.Millisecond,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+	requests <- []string{"EUR"}
+	select {
+	case err := <-errs:
+		if err == nil || !strings.Contains(err.Error(), "429") {
+			t.Fatalf("reported error = %v, want HTTP 429", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("failed currency request was not reported")
+	}
+	// No new request is sent: the monitor's retry backoff must recover alone.
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case rates := <-updates:
+			if rate := rates["EUR"]; rate.FromCurrency == "EUR" {
+				if rate.Rate != 1.1 {
+					t.Fatalf("recovered EUR rate = %+v, want 1.1", rate)
+				}
+				if got := attempts.Load(); got != 2 {
+					t.Fatalf("HTTP attempts = %d, want failed request plus scheduled retry", got)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("scheduled retry did not recover the failed currency")
+		}
+	}
+}
+
+func TestPermanentlyFailingPairDoesNotBlockOtherPairs(t *testing.T) {
+	var eurJpyAttempts atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		query, _ := url.ParseQuery(request.URL.RawQuery)
+		if strings.Contains(query.Get("symbols"), "EURJPY=X") {
+			eurJpyAttempts.Add(1)
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
+		}
+		quotes := make([]unary.ResponseQuote, 0)
+		for _, symbol := range strings.Split(query.Get("symbols"), ",") {
+			quotes = append(quotes, rateQuote(symbol, 0.8))
+		}
+		return response(t, request, quotes...), nil
+	})
+	pairRequests := make(chan []string, 1)
+	updates := make(chan c.CurrencyRates, 4)
+	errs := make(chan error, 4)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyPairs: pairRequests, ChanUpdateCurrencyRates: updates, ChanError: errs,
+		retryBaseDelay: 50 * time.Millisecond,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+	pairRequests <- []string{"EURJPY", "USDCHF"}
+	select {
+	case rates := <-updates:
+		if rates["USDCHF"].Rate != 0.8 {
+			t.Fatalf("rates = %+v, want USDCHF published despite EURJPY failing", rates)
+		}
+		if _, exists := rates["EURJPY"]; exists {
+			t.Fatalf("permanently failing pair was published: %+v", rates)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("healthy pair was blocked by permanently failing pair")
+	}
+	pairRequests <- []string{"GBPCAD"}
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case rates := <-updates:
+			if rates["GBPCAD"].Rate == 0.8 {
+				if got := eurJpyAttempts.Load(); got < 2 {
+					t.Fatalf("EURJPY was not retried: %d attempts", got)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("second healthy pair was blocked by failing pair's retries")
+		}
+	}
+}
+
+func TestRateRefreshRepublishesAfterTTL(t *testing.T) {
+	var attempts atomic.Int32
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		if attempts.Add(1) == 1 {
+			return response(t, request, rateQuote("EURUSD=X", 1.1)), nil
+		}
+		return response(t, request, rateQuote("EURUSD=X", 2.2)), nil
+	})
+	requests := make(chan []string, 1)
+	updates := make(chan c.CurrencyRates, 2)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyRates: requests, ChanUpdateCurrencyRates: updates,
+		rateTTL: 60 * time.Millisecond, retryBaseDelay: 10 * time.Millisecond,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+	requests <- []string{"EUR"}
+	select {
+	case rates := <-updates:
+		if rates["EUR"].Rate != 1.1 {
+			t.Fatalf("initial EUR rate = %+v, want 1.1", rates["EUR"])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial currency rate was not published")
+	}
+	// No new request is sent: the monitor's refresh timer must republish on expiry.
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case rates := <-updates:
+			if r := rates["EUR"]; r.FromCurrency == "EUR" && r.Rate == 2.2 {
+				if got := attempts.Load(); got < 2 {
+					t.Fatalf("HTTP attempts = %d, want at least one refresh fetch", got)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("TTL expiry did not trigger a refresh publish")
+		}
+	}
+}
+
+func TestFetchFailureCompletesWaitersWithError(t *testing.T) {
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
+	})
+	requests := make(chan []string, 1)
+	errs := make(chan error, 1)
+	monitor := NewMonitorCurrencyRateYahoo(Config{
+		Ctx: context.Background(), UnaryAPI: api,
+		ChanRequestCurrencyRates: requests, ChanError: errs,
+		retryBaseDelay: time.Hour,
+	})
+	monitor.SetTargetCurrency("USD")
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = monitor.Stop() })
+	requests <- []string{"EUR"}
+	select {
+	case err := <-errs:
+		if err == nil || !strings.Contains(err.Error(), "429") {
+			t.Fatalf("reported error = %v, want HTTP 429", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("failed currency request was not reported")
+	}
+	reply := make(chan error, 1)
+	monitor.commands <- command{kind: setTargetCommand, target: "CAD", reply: reply}
+	select {
+	case err := <-reply:
+		if err == nil || !strings.Contains(err.Error(), "429") {
+			t.Fatalf("setTarget waiter error = %v, want HTTP 429", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("setTarget waiter did not receive the fetch failure")
 	}
 }
