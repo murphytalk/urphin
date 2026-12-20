@@ -3,6 +3,7 @@ package portfolio
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -244,5 +245,46 @@ func TestAllocationRefreshOwnsMapsAndPreservesDemand(t *testing.T) {
 	after, _ = s.Observe()
 	if len(after.SectorWeightsByTicker["B"]) != 0 || after.IndustryWeightsByTicker["B"]["watch-only"] != 1 {
 		t.Fatal("industry-only data lost")
+	}
+}
+
+func TestMergeQuoteNewSymbolInvalidPriceStoresNoPrice(t *testing.T) {
+	quotes := map[string]c.AssetQuote{}
+	for _, price := range []float64{0, math.NaN(), math.Inf(1), math.Inf(-1), -5} {
+		got := MergeQuote(quotes, c.QuoteUpdate{
+			Symbol: "NEW", Name: "NewCo", Class: c.AssetClassStock,
+			Currency:   c.Currency{FromCurrencyCode: "USD"},
+			QuotePrice: &c.QuotePrice{Price: price},
+			Meta:       c.Meta{SymbolInSourceAPI: "NEW.Yahoo"},
+		})
+		if got.QuotePrice.Price != 0 {
+			t.Fatalf("new symbol stored unusable price %v: %+v", price, got.QuotePrice)
+		}
+		if got.Name != "NewCo" || got.Meta.SymbolInSourceAPI != "NEW.Yahoo" {
+			t.Fatalf("metadata lost on new-symbol invalid price: %+v", got)
+		}
+		if quotes["NEW"].QuotePrice.Price != 0 {
+			t.Fatalf("stored quote carries unusable price %v: %+v", price, quotes["NEW"].QuotePrice)
+		}
+	}
+	// A subsequent valid price still lands.
+	got := MergeQuote(quotes, c.QuoteUpdate{Symbol: "NEW", QuotePrice: &c.QuotePrice{Price: 42}})
+	if got.QuotePrice.Price != 42 {
+		t.Fatalf("valid price after invalid updates: %+v", got.QuotePrice)
+	}
+}
+
+func TestMergeQuoteFuturesNegativePriceIsUsableZeroIsNot(t *testing.T) {
+	quotes := map[string]c.AssetQuote{}
+	got := MergeQuote(quotes, c.QuoteUpdate{
+		Symbol: "ES", Class: c.AssetClassFutures, QuotePrice: &c.QuotePrice{Price: -12.5},
+		Currency: c.Currency{FromCurrencyCode: "USD"},
+	})
+	if got.QuotePrice.Price != -12.5 {
+		t.Fatalf("futures negative price was nulled: %+v", got.QuotePrice)
+	}
+	got = MergeQuote(quotes, c.QuoteUpdate{Symbol: "ES", QuotePrice: &c.QuotePrice{Price: 0}})
+	if got.QuotePrice.Price != -12.5 {
+		t.Fatalf("futures zero-price metadata update wiped prior price: %+v", got.QuotePrice)
 	}
 }
