@@ -12,6 +12,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/evertras/bubble-table/table"
+	c "github.com/murphytalk/urphin/internal"
 	"github.com/murphytalk/urphin/internal/theme"
 	"github.com/murphytalk/urphin/internal/util"
 	"github.com/murphytalk/urphin/shared/fin"
@@ -118,7 +119,7 @@ func priceAllocationHoldings(ctx context.Context, app *setup.AppCtx, holdings []
 		return err
 	}
 	for i := range holdings {
-		if price := prices[holdings[i].Symbol]; validPositionPrice(price) {
+		if price := prices[holdings[i].Symbol]; c.UsablePrice(price) {
 			holdings[i].Price = price
 		}
 	}
