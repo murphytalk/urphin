@@ -2,6 +2,7 @@ package mktdata
 
 import (
 	"log/slog"
+	"maps"
 	"slices"
 	"sync/atomic"
 
@@ -19,15 +20,23 @@ type router struct {
 	versions     map[c.QuoteSource]map[string]quoteVersion
 	fundamentals map[string]c.AssetQuote
 	generations  map[c.QuoteSource]int
-	pending      map[c.QuoteSource]map[int][]c.QuoteUpdate
-	sequence     uint64
-	latest       atomic.Uint64
+	// pending parks future-generation updates per symbol so a burst overwrites
+	// stale ticks for the same symbol instead of crowding out other symbols
+	// (E2).
+	pending  map[c.QuoteSource]map[int]map[string]c.QuoteUpdate
+	capacity int
+	sequence uint64
+	latest   atomic.Uint64
 }
 
-func newRouter() router {
+func newRouter(capacity int) router {
+	if capacity <= 0 {
+		capacity = quoteChanSize
+	}
 	return router{
 		versions: make(map[c.QuoteSource]map[string]quoteVersion), fundamentals: make(map[string]c.AssetQuote),
-		generations: make(map[c.QuoteSource]int), pending: make(map[c.QuoteSource]map[int][]c.QuoteUpdate),
+		generations: make(map[c.QuoteSource]int), pending: make(map[c.QuoteSource]map[int]map[string]c.QuoteUpdate),
+		capacity: capacity,
 	}
 }
 
@@ -36,7 +45,10 @@ func (r *router) setGeneration(source c.QuoteSource, generation int) []c.QuoteUp
 	var ready []c.QuoteUpdate
 	for candidate, updates := range r.pending[source] {
 		if candidate == generation {
-			ready = append(ready, updates...)
+			// Deterministic replay order.
+			for _, symbol := range slices.Sorted(maps.Keys(updates)) {
+				ready = append(ready, updates[symbol])
+			}
 		}
 		if candidate <= generation {
 			delete(r.pending[source], candidate)
@@ -50,11 +62,18 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 		generation := r.generations[source]
 		if update.Generation > generation && update.Generation <= nextGen {
 			if r.pending[source] == nil {
-				r.pending[source] = make(map[int][]c.QuoteUpdate)
+				r.pending[source] = make(map[int]map[string]c.QuoteUpdate)
+			}
+			if r.pending[source][update.Generation] == nil {
+				r.pending[source][update.Generation] = make(map[string]c.QuoteUpdate)
 			}
 			pending := r.pending[source][update.Generation]
-			if len(pending) < quoteChanSize {
-				r.pending[source][update.Generation] = append(pending, update.Clone())
+			if existing, coalesce := pending[symbol]; coalesce {
+				pending[symbol] = mergePendingUpdates(existing, update)
+			} else if len(pending) < r.capacity {
+				pending[symbol] = update.Clone()
+			} else {
+				slog.Debug("Pending quote dropped for unseen symbol at capacity", "source", source, "symbol", symbol, "capacity", r.capacity)
 			}
 		}
 		return c.QuoteUpdate{}, false
@@ -91,6 +110,29 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 	r.latest.Store(r.sequence)
 	r.versions[source][symbol] = quoteVersion{generation: update.Generation, revision: update.Revision, sequence: r.sequence}
 	return update, true
+}
+
+// mergePendingUpdates merges two parked future-generation updates for the same
+// symbol: the later arrival wins price-bearing fields while metadata omitted by
+// it is preserved from the earlier one, and the highest revision survives.
+func mergePendingUpdates(existing, incoming c.QuoteUpdate) c.QuoteUpdate {
+	if incoming.QuotePrice == nil {
+		incoming.QuotePrice = existing.QuotePrice
+	}
+	if incoming.Name == "" {
+		incoming.Name = existing.Name
+	}
+	if existing.Revision > incoming.Revision {
+		incoming.Revision = existing.Revision
+	}
+	incoming.Fundamental = mergeFundamental(incoming.Fundamental, existing.Fundamental)
+	if incoming.QuoteExtended.MarketCap == 0 {
+		incoming.QuoteExtended.MarketCap = existing.QuoteExtended.MarketCap
+	}
+	if incoming.QuoteExtended.Volume == 0 {
+		incoming.QuoteExtended.Volume = existing.QuoteExtended.Volume
+	}
+	return incoming
 }
 
 func (r *router) prune(union map[string]struct{}) {
