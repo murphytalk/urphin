@@ -37,7 +37,7 @@ func (m *Model) currencyMismatch(symbol string) bool {
 
 func (m *Model) quoteUsable(symbol string) bool {
 	quote, exists := m.snapshot.Quotes[symbol]
-	return exists && finite(quote.QuotePrice.Price) && quote.QuotePrice.Price > 0
+	return exists && quote.QuotePrice.Usable(quote.Class)
 }
 
 func (m *Model) assets(symbols []string) []c.Asset {

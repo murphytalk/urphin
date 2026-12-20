@@ -149,15 +149,11 @@ func positionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (m
 		return nil, err
 	}
 	for _, symbol := range symbols {
-		if !validPositionPrice(prices[symbol]) {
+		if !c.UsablePrice(prices[symbol]) {
 			return nil, fmt.Errorf("no valid price returned for %q", symbol)
 		}
 	}
 	return prices, nil
-}
-
-func validPositionPrice(price float64) bool {
-	return price > 0 && !math.IsNaN(price) && !math.IsInf(price, 0)
 }
 
 func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []string) (map[string]float64, error) {
