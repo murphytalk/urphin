@@ -1764,3 +1764,45 @@ func TestMetadataOnlyUpdateCannotPoisonPriceCache(t *testing.T) {
 		t.Fatalf("NaN update poisoned price cache: %v, %t; want 100", got, ok)
 	}
 }
+
+func TestFullFxQueueDoesNotStallLockedOperations(t *testing.T) {
+	requests := make(chan []string, 1)
+	pairRequests := make(chan []string, 1)
+	service := &Service{
+		ctx:            context.Background(),
+		state:          lifecycleRunning,
+		targetCurrency: "USD",
+		fxPairSet:      map[string]struct{}{"EURJPY": {}},
+		fxRequests:     requests,
+		fxPairRequests: pairRequests,
+		feeds:          map[c.QuoteSource]*providerRuntime{},
+		subscribers:    map[*Subscription]struct{}{},
+		coveredSymbols: map[string]c.QuoteUpdate{},
+		fxQuotes:       map[string]c.AssetQuote{},
+	}
+	// Fill the FX pair queue so the bounded send must wait (EURJPY routes to
+	// pairRequests as a direct cross pair).
+	pairRequests <- []string{"occupied"}
+	done := make(chan struct{})
+	var subscribeErr error
+	go func() {
+		defer close(done)
+		_, subscribeErr = service.SubscribeWithVisibility([]string{"EURJPY"}, nil)
+	}()
+	// While the subscriber waits on the queue, a locked operation must not.
+	lockAcquired := make(chan struct{})
+	go func() {
+		service.mu.Lock()
+		close(lockAcquired)
+		service.mu.Unlock()
+	}()
+	select {
+	case <-lockAcquired:
+	case <-time.After(50 * time.Millisecond):
+		t.Fatal("full FX queue stalled Service.mu beyond 50ms")
+	}
+	<-done
+	if subscribeErr != nil {
+		t.Fatalf("SubscribeWithVisibility error = %v", subscribeErr)
+	}
+}

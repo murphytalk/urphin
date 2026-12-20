@@ -211,11 +211,14 @@ func (m *Service) Start(config mktfeed.MktDataConfig) error {
 	slog.Debug("Starting market-data service", "target_currency", config.TargetCurrency, "fx_pair_count", len(config.FxPairs))
 	m.mu.Lock()
 	config = cloneMktDataConfig(config)
-	err := m.start(config)
+	fxPairs, err := m.start(config)
 	startDone := m.startDone
 	m.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if len(fxPairs) > 0 {
+		m.sendFxPairRates(fxPairs)
 	}
 	err = <-startDone
 	if err == nil {
@@ -368,12 +371,15 @@ func (o *Service) addProvider(source c.QuoteSource, feed mktfeed.MktDataFeed) {
 	go o.runProvider(source, provider)
 }
 
-func (o *Service) start(config mktfeed.MktDataConfig) error {
+// start runs with Service.mu held; the initial FX request is returned so the
+// caller sends it after unlocking — a bounded queue wait must never stall
+// quote delivery (Step 1 item 14).
+func (o *Service) start(config mktfeed.MktDataConfig) ([]string, error) {
 	if o.state != lifecycleNew {
 		if o.state == lifecycleStopped || o.state == lifecycleStopping {
-			return errors.New("market data service already stopped")
+			return nil, errors.New("market data service already stopped")
 		}
-		return errors.New("market data service already started")
+		return nil, errors.New("market data service already started")
 	}
 	o.state = lifecycleStarting
 	o.startDone = make(chan error, 1)
@@ -423,7 +429,7 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 				feed, err := factory(config, o.ctx, o.chanError, o.chanQuotes)
 				if err != nil {
 					o.beginCleanup(fmt.Errorf("failed to create market-data feed %s: %w", source, err))
-					return nil
+					return nil, nil
 				}
 				o.addProvider(source, feed)
 			}
@@ -435,18 +441,16 @@ func (o *Service) start(config mktfeed.MktDataConfig) error {
 	}
 	if err := o.currencyRates.Start(); err != nil {
 		o.beginCleanup(fmt.Errorf("start Yahoo currency-rate monitor: %w", err))
-		return nil
+		return nil, nil
 	}
-	if err := requestFxPairRates(o.ctx, o.uncoveredSymbols(cloneSymbols(o.fxPairSet)), o.targetCurrency, o.fxRequests, o.fxPairRequests); err != nil {
-		slog.Warn("Queue initial FX rate request", "error", err)
-	}
+	fxPairs := cloneSymbols(o.fxPairSet)
 
 	o.startingFeeds = make(map[c.QuoteSource]bool, len(o.feeds))
 	o.reconcileProviders(o.sources(), nil, true)
 	if len(o.startingFeeds) == 0 {
 		o.completeStart()
 	}
-	return nil
+	return fxPairs, nil
 }
 
 func (o *Service) completeStart() {

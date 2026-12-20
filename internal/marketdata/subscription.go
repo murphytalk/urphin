@@ -73,14 +73,12 @@ func (s *Subscription) Close() {
 func (s *Subscription) Replace(ctx context.Context, symbols, visible []string) (*Subscription, error) {
 	service := s.service
 	service.mu.Lock()
-	defer service.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	sub, fx, err := service.subscribeLocked(symbols, visible, s)
+	service.mu.Unlock()
+	if len(fx) > 0 {
+		s.service.sendFxPairRates(fx)
 	}
-	if s.closed {
-		return nil, errors.New("market data subscription is closed")
-	}
-	return service.subscribeLocked(symbols, visible, s)
+	return sub, err
 }
 
 func (s *Subscription) removeLocked() {
@@ -106,19 +104,31 @@ func (m *Service) Subscribe(symbols []string) (*Subscription, error) {
 
 func (m *Service) SubscribeWithVisibility(symbols, visible []string) (*Subscription, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.subscribeLocked(symbols, visible, nil)
+	sub, fx, err := m.subscribeLocked(symbols, visible, nil)
+	m.mu.Unlock()
+	if len(fx) > 0 {
+		m.sendFxPairRates(fx)
+	}
+	return sub, err
 }
 
-func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) (*Subscription, error) {
+// sendFxPairRates queues an FX request outside Service.mu: the bounded send
+// must never stall quote delivery while the lock is held (Step 1 item 14).
+func (m *Service) sendFxPairRates(fxPairs []string) {
+	if err := requestFxPairRates(m.ctx, m.uncoveredSymbols(fxPairs), m.targetCurrency, m.fxRequests, m.fxPairRequests); err != nil {
+		slog.Warn("Queue FX rates", "error", err)
+	}
+}
+
+func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) (*Subscription, []string, error) {
 	if m.state == lifecycleStopping || m.state == lifecycleStopped {
-		return nil, errors.New("market data service is stopped")
+		return nil, nil, errors.New("market data service is stopped")
 	}
 	members := make(map[string]struct{}, len(symbols))
 	var fx []string
 	for _, symbol := range symbols {
 		if symbol == "" {
-			return nil, errors.New("empty symbol")
+			return nil, nil, errors.New("empty symbol")
 		}
 		members[symbol] = struct{}{}
 		if _, ok := m.fxPairSet[symbol]; ok {
@@ -127,7 +137,7 @@ func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) 
 	}
 	for _, symbol := range visible {
 		if _, exists := members[symbol]; !exists {
-			return nil, fmt.Errorf("visible symbol %q is not subscribed", symbol)
+			return nil, nil, fmt.Errorf("visible symbol %q is not subscribed", symbol)
 		}
 	}
 	sub := &Subscription{service: m, symbols: members, visible: slices.Clone(visible), updates: make(chan c.QuoteUpdate, max(subscriptionChannelSize, len(members)))}
@@ -144,13 +154,11 @@ func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) 
 			deliverQuote(sub, quote, members)
 		}
 	}
-	if len(fx) > 0 && m.state == lifecycleRunning {
-		if err := requestFxPairRates(m.ctx, m.uncoveredSymbols(fx), m.targetCurrency, m.fxRequests, m.fxPairRequests); err != nil {
-			slog.Warn("Queue subscribed FX rates", "error", err)
-		}
+	if len(fx) == 0 || m.state != lifecycleRunning {
+		fx = nil
 	}
 	m.reconcileSymbolsFor(sub)
-	return sub, nil
+	return sub, fx, nil
 }
 
 func (m *Service) reconcileSymbols() { m.reconcileSymbolsFor(nil) }
