@@ -16,6 +16,11 @@ const commandQueueSize = 32
 
 var errMonitorStopped = errors.New("Yahoo price monitor stopped")
 
+// errFetchSuperseded is replied to waiters whose fetch was replaced by a
+// newer SetSymbols config while the monitor keeps running. It is distinct
+// from errMonitorStopped so callers do not misread a lost race as shutdown.
+var errFetchSuperseded = errors.New("SetSymbols superseded by a newer request")
+
 type commandKind uint8
 
 const (
@@ -351,13 +356,15 @@ func (owner *priceOwner) setSymbols(cmd command) {
 	publish := false
 	reportErrors := false
 	if owner.active != nil {
-		waiters = append(waiters, owner.active.waiters...)
-		owner.active.waiters = nil
+		// Superseded waiters stay on their fetch: its stale result replies
+		// errFetchSuperseded instead of claiming the new config's outcome.
 		publish = publish || owner.active.publish
 		reportErrors = reportErrors || owner.active.reportErrors
 	}
 	if owner.pending != nil {
-		waiters = append(waiters, owner.pending.waiters...)
+		for _, waiter := range owner.pending.waiters {
+			owner.reply(waiter.reply, nil, errFetchSuperseded)
+		}
 		publish = publish || owner.pending.publish
 		reportErrors = reportErrors || owner.pending.reportErrors
 		owner.pending = nil
@@ -488,7 +495,15 @@ func (owner *priceOwner) finishFetch(result fetchResult) {
 		}
 	} else {
 		for _, waiter := range fetch.waiters {
-			owner.reply(waiter.reply, nil, errMonitorStopped)
+			if waiter.kind == startCommand {
+				// A start raced a SetSymbols: the monitor still reached a
+				// started state, so honor the lifecycle even though the
+				// caller's fetch was superseded.
+				owner.started = true
+				owner.startPending = false
+				owner.ticker = time.NewTicker(owner.monitor.config.refreshInterval)
+			}
+			owner.reply(waiter.reply, nil, errFetchSuperseded)
 		}
 	}
 	if owner.pending != nil {
