@@ -196,9 +196,9 @@ func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []strin
 				if !ok {
 					return nil, fmt.Errorf("price subscription closed before all quotes arrived")
 				}
-		if quote.QuotePrice != nil && quote.QuotePrice.Usable(quote.Class) {
-			prices[quote.Symbol] = quote.QuotePrice.Price
-		}
+				if quote.QuotePrice != nil && quote.QuotePrice.Usable(quote.Class) {
+					prices[quote.Symbol] = quote.QuotePrice.Price
+				}
 			}
 		}
 	}
