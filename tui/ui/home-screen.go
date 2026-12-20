@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -220,11 +218,7 @@ func Run(ctx context.Context, app setup.AppCtx, marketData mktdata.MktData) (err
 		return errors.New("UI requires market data")
 	}
 	m.startPortfolio()
-	if home, homeErr := os.UserHomeDir(); homeErr == nil {
-		m.commandHistory = textinput.NewFileHistory(filepath.Join(home, ".urphin", "history.log"), slog.Default())
-	} else {
-		slog.Warn("command history disabled", "error", homeErr)
-	}
+	attachCommandHistory(m)
 	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	return err
 }

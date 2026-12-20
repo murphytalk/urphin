@@ -99,23 +99,119 @@ func TestStartupDefersQuoteSubscriptionUntilMarketDataReady(t *testing.T) {
 	}
 }
 
-func TestStartupForwardsTerminalStateWhileMarketDataLoads(t *testing.T) {
+func TestStartupReplaysPendingTerminalState(t *testing.T) {
+	feed := newSessionTestFeed(t)
 	app := uiTestApp(&uiTestBackend{lists: []databackend.Watchlist{{Name: "home"}}})
+	app.Cfg = &c.Config{}
+	m := &startupModel{ctx: context.Background(), init: func(context.Context) (setup.AppCtx, mktdata.MktData, func() error, func() error, error) {
+		return app, feed, func() error { return nil }, func() error { return nil }, nil
+	}}
+	var result startupResult
+	for _, cmd := range m.Init()().(tea.BatchMsg) {
+		if msg, ok := cmd().(startupResult); ok {
+			result = msg
+		}
+	}
+	t.Cleanup(func() {
+		if m.close != nil {
+			_ = m.close()
+		}
+	})
+	if result.err != nil || result.model == nil {
+		t.Fatalf("startup result = %+v", result)
+	}
+	// Terminal state arrives while the spinner is showing, before the app model exists.
+	m.Update(tea.WindowSizeMsg{Width: 96, Height: 26})
+	m.Update(tea.BackgroundColorMsg{Color: color.White})
+	m.Update(result)
+	if m.app.width != 96 || m.app.height != 26 {
+		t.Fatalf("size = %dx%d, want 96x26", m.app.width, m.app.height)
+	}
+	if m.app.terminalDark {
+		t.Fatal("light terminal background was not replayed after startup")
+	}
+	if !m.app.marketLoading {
+		t.Fatal("startup did not enter market loading state")
+	}
+}
+
+func TestStartupReplaySkipsZeroSize(t *testing.T) {
+	feed := newSessionTestFeed(t)
+	app := uiTestApp(&uiTestBackend{lists: []databackend.Watchlist{{Name: "home"}}})
+	app.Cfg = &c.Config{}
+	m := &startupModel{ctx: context.Background(), init: func(context.Context) (setup.AppCtx, mktdata.MktData, func() error, func() error, error) {
+		return app, feed, func() error { return nil }, func() error { return nil }, nil
+	}}
+	var result startupResult
+	for _, cmd := range m.Init()().(tea.BatchMsg) {
+		if msg, ok := cmd().(startupResult); ok {
+			result = msg
+		}
+	}
+	t.Cleanup(func() {
+		if m.close != nil {
+			_ = m.close()
+		}
+	})
+	if result.err != nil || result.model == nil {
+		t.Fatalf("startup result = %+v", result)
+	}
+	// No WindowSizeMsg arrived before startupResult: replaying the zero value
+	// would blank the screen, so the app model must keep waiting for a real one.
+	m.Update(result)
+	if m.app.width != 0 || m.app.height != 0 {
+		t.Fatalf("zero-size replay set %dx%d", m.app.width, m.app.height)
+	}
+}
+
+func TestInitRequestsBackgroundOnlyAfterPortfolioReady(t *testing.T) {
+	app := uiTestApp(&uiTestBackend{lists: []databackend.Watchlist{{Name: "home"}}})
+	app.Cfg = &c.Config{}
 	model, err := NewModel(context.Background(), app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	model.marketLoading = true
-	startup := &startupModel{app: model}
-
-	startup.Update(tea.WindowSizeMsg{Width: 96, Height: 26})
-	if model.width != 96 || model.height != 26 {
-		t.Fatalf("size = %dx%d, want 96x26", model.width, model.height)
+	t.Cleanup(model.portfolio.Close)
+	initCmd := model.Init()
+	if initCmd == nil {
+		t.Fatal("Init returned no command before portfolioReady")
 	}
+	if _, isBatch := initCmd().(tea.BatchMsg); isBatch {
+		t.Fatal("Init requested background color before portfolioReady")
+	}
+	model.startPortfolio()
+	cmds, ok := model.Init()().(tea.BatchMsg)
+	if !ok || len(cmds) != 3 {
+		t.Fatalf("Init commands = %v, want cursor, portfolio waiter and background request", cmds)
+	}
+	if msg := cmds[2](); msg == nil || fmt.Sprintf("%T", msg) != "tea.backgroundColorMsg" {
+		t.Fatalf("third Init command returned %v, want background color request", msg)
+	}
+}
 
-	startup.Update(tea.BackgroundColorMsg{Color: color.White})
-	if model.terminalDark {
-		t.Fatal("light terminal background was not recorded before portfolio startup")
+func TestRunSessionPersistsCommandHistory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	feed := newSessionTestFeed(t)
+	app := uiTestApp(&uiTestBackend{lists: []databackend.Watchlist{{Name: "home"}}})
+	app.Cfg = &c.Config{}
+	m, err := NewModel(context.Background(), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.app.MktData = feed
+	m.startPortfolio()
+	t.Cleanup(m.portfolio.Close)
+	// ui.Run wires history via attachCommandHistory and tears the session down
+	// through closeSession; exercise that exact shared path.
+	attachCommandHistory(m)
+	m.commandHistory.Add("TX AAPL")
+	if err := closeSession(m, nil)(); err != nil {
+		t.Fatalf("closeSession error = %v", err)
+	}
+	home, _ := os.UserHomeDir()
+	history, err := os.ReadFile(filepath.Join(home, ".urphin", "history.log"))
+	if err != nil || string(history) != "TX AAPL\n" {
+		t.Fatalf("persisted command history = %q, err = %v", history, err)
 	}
 }
 
