@@ -458,18 +458,19 @@ func TestPermanentlyFailingPairDoesNotBlockOtherPairs(t *testing.T) {
 		t.Fatal("healthy pair was blocked by permanently failing pair")
 	}
 	pairRequests <- []string{"GBPCAD"}
+	// EURJPY's retry is timer-driven (backoff) and GBPCAD publishes on its own
+	// fetch; the two are independent, so poll until both are observed.
 	deadline := time.After(2 * time.Second)
-	for {
+	sawGBPCAD := false
+	for !sawGBPCAD || eurJpyAttempts.Load() < 2 {
 		select {
 		case rates := <-updates:
 			if rates["GBPCAD"].Rate == 0.8 {
-				if got := eurJpyAttempts.Load(); got < 2 {
-					t.Fatalf("EURJPY was not retried: %d attempts", got)
-				}
-				return
+				sawGBPCAD = true
 			}
+		case <-time.After(10 * time.Millisecond):
 		case <-deadline:
-			t.Fatal("second healthy pair was blocked by failing pair's retries")
+			t.Fatalf("GBPCAD=%v, EURJPY attempts=%d; healthy pair blocked or failing pair not retried", sawGBPCAD, eurJpyAttempts.Load())
 		}
 	}
 }
