@@ -282,6 +282,55 @@ type posOtherProfit map[string]float64
 func (posOtherProfit) Name() string                   { return "Bonus" }
 func (p posOtherProfit) Profit(ticker string) float64 { return p[ticker] }
 
+type posZeroQuoteFeed struct{ symbol string }
+
+func (*posZeroQuoteFeed) Start(context.Context) error                     { return nil }
+func (*posZeroQuoteFeed) Stop() error                                     { return nil }
+func (*posZeroQuoteFeed) SetSymbols(context.Context, []string, int) error { return nil }
+func (*posZeroQuoteFeed) SetQuoteUpdates(chan<- c.QuoteUpdate)            {}
+func (f *posZeroQuoteFeed) Snapshot(context.Context, bool) ([]c.QuoteUpdate, error) {
+	return []c.QuoteUpdate{c.NewQuoteUpdate(c.AssetQuote{Symbol: f.symbol, QuoteSource: c.QuoteSourceYahoo, Class: c.AssetClassStock}, 0, 0)}, nil
+}
+
+func TestFetchPositionPricesRejectsUnusableQuotes(t *testing.T) {
+	t.Run("one-shot lookup drops unusable prices", func(t *testing.T) {
+		prices, err := fetchPositionPrices(context.Background(), &setup.AppCtx{
+			GetLastPrice: posPrices(map[string]float64{"AAA": 0, "BBB": 5}),
+		}, []string{"AAA", "BBB"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := prices["AAA"]; exists || prices["BBB"] != 5 {
+			t.Fatalf("prices = %v, want only usable BBB", prices)
+		}
+	})
+	t.Run("cached unusable price is not trusted", func(t *testing.T) {
+		boom := errors.New("subscription rejected")
+		market := &posMarketData{prices: map[string]float64{"AAA": 0}, subscribeErr: boom}
+		if _, err := fetchPositionPrices(context.Background(), &setup.AppCtx{MktData: market}, []string{"AAA"}); !errors.Is(err, boom) {
+			t.Fatalf("cached zero price skipped the subscription: %v", err)
+		}
+	})
+	t.Run("streamed metadata-only quote fails fast", func(t *testing.T) {
+		service := mktdata.NewMktData()
+		service.RegisterMktDataFeed(c.QuoteSourceYahoo, &posZeroQuoteFeed{symbol: "BBB"})
+		if err := service.Start(mktdata.MktDataConfig{CachePath: filepath.Join(t.TempDir(), "cache.json"), Cfg: &c.Config{App: c.AppCfg{MktDataFeed: c.QuoteSourceYahoo}}}); err != nil {
+			t.Fatal(err)
+		}
+		defer service.Stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		started := time.Now()
+		_, err := fetchPositionPrices(ctx, &setup.AppCtx{MktData: &posMarketData{MktData: service}}, []string{"BBB"})
+		if err == nil || !strings.Contains(err.Error(), "no usable price for [BBB]") {
+			t.Fatalf("metadata-only quote error = %v", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) || time.Since(started) > time.Second {
+			t.Fatalf("unusable quote waited for the timeout: %v", err)
+		}
+	})
+}
+
 func TestPosOtherProfitControlsColumnsAndValuation(t *testing.T) {
 	backend := &posTestBackend{symbols: []string{"AAA"}, positions: map[string]databackend.Position{
 		"AAA": {Sym: "AAA", Ccy: "USD", Shares: 10, VWAP: 100, AvgCost: 90, Liquidated: -900, TotalFee: 5},

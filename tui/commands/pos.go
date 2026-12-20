@@ -162,21 +162,31 @@ func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []strin
 		if err != nil {
 			return prices, err
 		}
-		return prices, ctx.Err()
+		usable := make(map[string]float64, len(prices))
+		for symbol, price := range prices {
+			if c.UsablePrice(price) {
+				usable[symbol] = price
+			}
+		}
+		return usable, ctx.Err()
 	}
 	prices := make(map[string]float64, len(symbols))
 	if app.MktData == nil {
 		return nil, fmt.Errorf("market data is not configured")
 	}
 	missing := make([]string, 0, len(symbols))
+	pending := make(map[string]struct{}, len(symbols))
 	for _, symbol := range symbols {
-		if price, ok := app.MktData.LatestPrice(symbol); ok {
+		if price, ok := app.MktData.LatestPrice(symbol); ok && c.UsablePrice(price) {
 			prices[symbol] = price
-		} else {
+			continue
+		}
+		if _, queued := pending[symbol]; !queued {
 			missing = append(missing, symbol)
+			pending[symbol] = struct{}{}
 		}
 	}
-	if len(missing) > 0 {
+	if len(pending) > 0 {
 		subscription, err := app.MktData.Subscribe(missing)
 		if err != nil {
 			return nil, fmt.Errorf("subscribe to prices: %w", err)
@@ -184,7 +194,8 @@ func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []strin
 		defer subscription.Close()
 		waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		for len(prices) < len(symbols) {
+		var unusable []string
+		for len(pending) > 0 {
 			select {
 			case <-waitCtx.Done():
 				return prices, fmt.Errorf("wait for prices: %w", waitCtx.Err())
@@ -192,10 +203,23 @@ func fetchPositionPrices(ctx context.Context, app *setup.AppCtx, symbols []strin
 				if !ok {
 					return nil, fmt.Errorf("price subscription closed before all quotes arrived")
 				}
+				if _, wanted := pending[quote.Symbol]; !wanted {
+					continue
+				}
+				// The first update for a symbol decides it: a metadata-only or
+				// zero-priced quote ends the wait with an explicit error instead
+				// of hanging until the 30s timeout.
+				delete(pending, quote.Symbol)
 				if quote.QuotePrice != nil && quote.QuotePrice.Usable(quote.Class) {
 					prices[quote.Symbol] = quote.QuotePrice.Price
+				} else {
+					unusable = append(unusable, quote.Symbol)
 				}
 			}
+		}
+		if len(unusable) > 0 {
+			slices.Sort(unusable)
+			return prices, fmt.Errorf("no usable price for %v", unusable)
 		}
 	}
 	return prices, ctx.Err()

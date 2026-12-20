@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	databackend "github.com/murphytalk/urphin/data/backend"
 	c "github.com/murphytalk/urphin/internal"
+	mktdata "github.com/murphytalk/urphin/internal/marketdata"
 	"github.com/murphytalk/urphin/internal/theme"
 	"github.com/murphytalk/urphin/shared/fin"
 	"github.com/murphytalk/urphin/tui/setup"
@@ -75,7 +77,15 @@ func TestRebalanceReportsBothStrategiesWithSharedPortfolioInputs(t *testing.T) {
 		t.Fatalf("unexpected JSON: %s", output)
 	}
 	app.GetLastPrice = nil
-	app.MktData = &posMarketData{prices: map[string]float64{"AAA": 100, "BBB": 100, "ZZZ": 0}}
+	// ZZZ has an unusable cached price, so the lookup subscribes and the feed
+	// answers with a metadata-only quote: the row stays non-tradable.
+	service := mktdata.NewMktData()
+	service.RegisterMktDataFeed(c.QuoteSourceYahoo, &posZeroQuoteFeed{symbol: "ZZZ"})
+	if err := service.Start(mktdata.MktDataConfig{CachePath: filepath.Join(t.TempDir(), "cache.json"), Cfg: &c.Config{App: c.AppCfg{MktDataFeed: c.QuoteSourceYahoo}}}); err != nil {
+		t.Fatal(err)
+	}
+	defer service.Stop()
+	app.MktData = &posMarketData{MktData: service, prices: map[string]float64{"AAA": 100, "BBB": 100, "ZZZ": 0}}
 	result, err := RunTUI(t.Context(), app, "REBALANCE", nil)
 	if err != nil {
 		t.Fatal(err)
