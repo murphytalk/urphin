@@ -74,10 +74,9 @@ func (s *Subscription) Replace(ctx context.Context, symbols, visible []string) (
 	service := s.service
 	service.mu.Lock()
 	sub, fx, err := service.subscribeLocked(symbols, visible, s)
+	request := service.fxRequestFor(fx)
 	service.mu.Unlock()
-	if len(fx) > 0 {
-		s.service.sendFxPairRates(fx)
-	}
+	service.sendFxPairRates(request)
 	return sub, err
 }
 
@@ -105,17 +104,33 @@ func (m *Service) Subscribe(symbols []string) (*Subscription, error) {
 func (m *Service) SubscribeWithVisibility(symbols, visible []string) (*Subscription, error) {
 	m.mu.Lock()
 	sub, fx, err := m.subscribeLocked(symbols, visible, nil)
+	request := m.fxRequestFor(fx)
 	m.mu.Unlock()
-	if len(fx) > 0 {
-		m.sendFxPairRates(fx)
-	}
+	m.sendFxPairRates(request)
 	return sub, err
+}
+
+// fxRequest is the FX work computed while Service.mu is held; the queue send
+// runs after the lock is released so a full queue cannot stall quote delivery.
+type fxRequest struct {
+	ctx    context.Context
+	pairs  []string
+	target string
+}
+
+// fxRequestFor runs with service.mu held: coveredSymbols and targetCurrency
+// belong to the run loop, so reading them outside the lock races.
+func (m *Service) fxRequestFor(pairs []string) fxRequest {
+	return fxRequest{ctx: m.ctx, pairs: m.uncoveredSymbols(pairs), target: m.targetCurrency}
 }
 
 // sendFxPairRates queues an FX request outside Service.mu: the bounded send
 // must never stall quote delivery while the lock is held (Step 1 item 14).
-func (m *Service) sendFxPairRates(fxPairs []string) {
-	if err := requestFxPairRates(m.ctx, m.uncoveredSymbols(fxPairs), m.targetCurrency, m.fxRequests, m.fxPairRequests); err != nil {
+func (m *Service) sendFxPairRates(request fxRequest) {
+	if len(request.pairs) == 0 {
+		return
+	}
+	if err := requestFxPairRates(request.ctx, request.pairs, request.target, m.fxRequests, m.fxPairRequests); err != nil {
 		slog.Warn("Queue FX rates", "error", err)
 	}
 }

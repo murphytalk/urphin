@@ -215,6 +215,21 @@ func TestWatchCommandDoesNotPrintJSONWhenLastPriceIsMissing(t *testing.T) {
 	}
 }
 
+func TestWatchCommandRejectsUnusablePrice(t *testing.T) {
+	backend := &watchTestBackend{
+		watchlists: []databackend.Watchlist{{Name: "Core", Tickers: []string{"AAPL"}}},
+	}
+	output, err := executeWatchWithPriceForTest(t, backend, map[string]string{}, true, func(context.Context, []string) (map[string]float64, error) {
+		return map[string]float64{"AAPL": 0}, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), `"AAPL"`) {
+		t.Fatalf("Execute() error = %v, want unusable AAPL price error", err)
+	}
+	if output != "" {
+		t.Errorf("WATCH output = %q, want no output", output)
+	}
+}
+
 func TestWatchCommandSkipsBackendWhenJSONIsDisabled(t *testing.T) {
 	backend := &watchTestBackend{}
 	output, err := executeWatchForTest(t, backend, map[string]string{}, false)
