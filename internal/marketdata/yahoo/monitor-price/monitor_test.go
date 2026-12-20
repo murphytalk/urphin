@@ -675,10 +675,10 @@ started:
 	<-probe
 	close(blockFirst)
 
-	// The older caller is unblocked (its waiter rides along with the newer
-	// fetch), never hangs on a superseded config.
-	if err := <-gen1Done; err != nil && !errors.Is(err, errMonitorStopped) {
-		t.Fatalf("superseded generation 1 SetSymbols error = %v", err)
+	// The older caller is unblocked with the superseded error (its waiter
+	// rides along with the newer fetch); the monitor itself keeps running.
+	if err := <-gen1Done; !errors.Is(err, errFetchSuperseded) {
+		t.Fatalf("superseded generation 1 SetSymbols error = %v, want errFetchSuperseded", err)
 	}
 	if result := <-superseded; result.err != nil {
 		t.Fatalf("generation 2 SetSymbols error = %v", result.err)
