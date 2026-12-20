@@ -212,14 +212,13 @@ func (m *Service) Start(config mktfeed.MktDataConfig) error {
 	m.mu.Lock()
 	config = cloneMktDataConfig(config)
 	fxPairs, err := m.start(config)
+	request := m.fxRequestFor(fxPairs)
 	startDone := m.startDone
 	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if len(fxPairs) > 0 {
-		m.sendFxPairRates(fxPairs)
-	}
+	m.sendFxPairRates(request)
 	err = <-startDone
 	if err == nil {
 		err = m.startExtra(config)
