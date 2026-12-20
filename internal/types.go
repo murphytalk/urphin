@@ -57,7 +57,7 @@ type AppCfg struct {
 	MarketMoveDailyCapPercent *float64    `yaml:"market-move-daily-cap-percent"`
 	MarketMoveCurve           string      `yaml:"market-move-curve"`
 	WebPort                   int         `yaml:"web-port"`
-	//EXT_APP_CFG1
+	OptionMktDataFeed         QuoteSource `yaml:"option-mkt-data-feed"`
 }
 
 type Settings struct {
@@ -90,8 +90,8 @@ type Config struct {
 	App      AppCfg            `yaml:"app"`
 	Postgres map[string]string `yaml:"postgres"`
 	Alpaca   KeySecretCfg      `yaml:"alpaca"`
-	//EXT_CFG1
-	//EXT_CFG2
+	Schwab   KeySecretCfg      `yaml:"schwab"`
+	Longport KeySecretCfg      `yaml:"longport"`
 }
 
 type CurrencyRates map[string]CurrencyRate
@@ -119,18 +119,19 @@ type QuotePrice struct {
 	ChangePercent  float64
 }
 
-// Usable returns true when the price is a valid, positive, finite number.
-// Certain asset classes (mutual funds, options, futures, bonds, metals, crypto)
-// may have prices that are not meaningful for display; callers should check
-// Usable before using the price for comparison or display.
+// Usable is the single canonical price-validity rule for every consumer.
+// A price is usable when it is finite and non-zero: positive for all classes,
+// and negative additionally allowed for futures (marked-to-market rolls can
+// be negative). Zero is the "no price" sentinel carried by metadata-only
+// updates and must never be treated as a valuation.
 func (qp QuotePrice) Usable(class AssetClass) bool {
-	switch class {
-	case AssetClassMutualFund, AssetClassOption, AssetClassFutures,
-		AssetClassBond, AssetClassMetal, AssetClassCryptocurrency:
-		return qp.Price > 0
-	default:
-		return qp.Price > 0 && !math.IsNaN(qp.Price) && !math.IsInf(qp.Price, 0)
+	if math.IsNaN(qp.Price) || math.IsInf(qp.Price, 0) {
+		return false
 	}
+	if qp.Price > 0 {
+		return true
+	}
+	return class == AssetClassFutures && qp.Price < 0
 }
 
 type QuoteExtended struct {

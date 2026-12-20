@@ -1726,3 +1726,41 @@ func TestReplaceSubscriptionKeepsOldOnFailureAndClosesItOnSuccess(t *testing.T) 
 		t.Fatalf("active subscriptions = %d", len(service.subscribers))
 	}
 }
+
+func TestMetadataOnlyUpdateCannotPoisonPriceCache(t *testing.T) {
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceAlpaca: &testMktDataFeed{}})
+	sub, err := service.Service.Subscribe([]string{"AAPL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	post := func(price float64, name string) {
+		t.Helper()
+		quote := c.AssetQuote{Symbol: "AAPL", Name: name, Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: price}}
+		service.mu.Lock()
+		service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(quote, 0, 0))
+		service.mu.Unlock()
+	}
+	post(100, "Apple")
+	if got, ok := service.LatestPrice("AAPL"); !ok || got != 100 {
+		t.Fatalf("LatestPrice after live quote = %v, %t; want 100", got, ok)
+	}
+	// Metadata-only refresh (Name set, Price 0) must not overwrite the price.
+	post(0, "Apple Inc.")
+	for {
+		select {
+		case <-sub.Updates():
+			continue
+		default:
+		}
+		break
+	}
+	if got, ok := service.LatestPrice("AAPL"); !ok || got != 100 {
+		t.Fatalf("metadata-only update poisoned price cache: %v, %t; want 100", got, ok)
+	}
+	// NaN prices are likewise unusable.
+	post(math.NaN(), "Apple Inc.")
+	if got, ok := service.LatestPrice("AAPL"); !ok || got != 100 {
+		t.Fatalf("NaN update poisoned price cache: %v, %t; want 100", got, ok)
+	}
+}

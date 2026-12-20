@@ -2,7 +2,6 @@ package mktdata
 
 import (
 	"log/slog"
-	"math"
 	"slices"
 	"sync/atomic"
 
@@ -223,7 +222,7 @@ func (o *Service) handleQuoteTo(source c.QuoteSource, update c.QuoteUpdate, targ
 			o.coveredSymbols[symbol] = enriched.Clone()
 			accepted = enriched
 		}
-	} else if accepted.QuotePrice != nil && usableQuotePrice(accepted.Class, accepted.QuotePrice.Price) {
+	} else if accepted.QuotePrice != nil && accepted.QuotePrice.Usable(accepted.Class) {
 		if _, demanded := o.routingUnion()[symbol]; demanded {
 			if _, covered := o.coveredSymbols[symbol]; !covered {
 				o.coveredSymbols[symbol] = accepted.Clone()
@@ -242,9 +241,9 @@ func (o *Service) handleQuoteTo(source c.QuoteSource, update c.QuoteUpdate, targ
 			}
 		}
 	}
-	if accepted.QuotePrice != nil {
+	if qp := accepted.QuotePrice; qp != nil && qp.Usable(accepted.Class) {
 		o.priceMu.Lock()
-		o.prices[symbol] = accepted.QuotePrice.Price
+		o.prices[symbol] = qp.Price
 		o.priceMu.Unlock()
 	}
 	if targets != nil {
@@ -310,12 +309,6 @@ func sameFundamental(left, right *c.Fundamental) bool {
 		return left == right
 	}
 	return *left == *right
-}
-
-func finiteQuotePrice(price float64) bool { return !math.IsNaN(price) && !math.IsInf(price, 0) }
-
-func usableQuotePrice(class c.AssetClass, price float64) bool {
-	return finiteQuotePrice(price) && (price > 0 || class == c.AssetClassFutures)
 }
 
 func (o *Service) LatestPrice(symbol string) (float64, bool) {
