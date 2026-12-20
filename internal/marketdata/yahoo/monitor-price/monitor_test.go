@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -623,5 +624,77 @@ func TestStopCancelsBlockedInitialSeed(t *testing.T) {
 	case <-monitor.done:
 	default:
 		t.Fatal("Stop returned before worker join")
+	}
+}
+
+func TestSetSymbolsOverlapDoesNotDropLatestConfig(t *testing.T) {
+	blockFirst := make(chan struct{})
+	var calls atomic.Int32
+	requests := make(chan []string, 4)
+	api := testAPI(t, func(request *http.Request) (*http.Response, error) {
+		query, _ := url.ParseQuery(request.URL.RawQuery)
+		symbols := strings.Split(query.Get("symbols"), ",")
+		requests <- symbols
+		if calls.Add(1) == 1 {
+			<-blockFirst
+			return response(t, request,
+				quoteResponse("AAPL", "Apple", "USD", 10),
+				quoteResponse("MSFT", "Microsoft", "USD", 11)), nil
+		}
+		quotes := make([]unary.ResponseQuote, 0, len(symbols))
+		for _, symbol := range symbols {
+			quotes = append(quotes, quoteResponse(symbol, symbol, "USD", 12))
+		}
+		return response(t, request, quotes...), nil
+	})
+	monitor := NewMonitorPriceYahoo(Config{Ctx: context.Background(), UnaryAPI: api})
+	t.Cleanup(func() { _ = monitor.Stop() })
+
+	gen1Done := make(chan error, 1)
+	go func() { gen1Done <- monitor.SetSymbols(context.Background(), []string{"AAPL", "MSFT"}, 1) }()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case got := <-requests:
+			if slices.Equal(got, []string{"AAPL", "MSFT"}) {
+				goto started
+			}
+		case <-deadline:
+			t.Fatal("generation 1 fetch did not start")
+		}
+	}
+started:
+	// Queue the superseding config directly so FIFO command ordering makes
+	// the overlap deterministic: the generation-2 setSymbols is processed
+	// (gen 1 fetch becomes stale, gen 2 waits as pending) before generation
+	// 1's blocked HTTP result is released.
+	superseded := make(chan commandResult, 1)
+	probe := make(chan commandResult, 1)
+	monitor.commands <- command{kind: setSymbolsCommand, ctx: context.Background(), symbols: []string{"AAPL", "GOOG"}, generation: 2, reply: superseded}
+	monitor.commands <- command{kind: getSnapshotCommand, ctx: context.Background(), reply: probe}
+	<-probe
+	close(blockFirst)
+
+	// The older caller is unblocked (its waiter rides along with the newer
+	// fetch), never hangs on a superseded config.
+	if err := <-gen1Done; err != nil && !errors.Is(err, errMonitorStopped) {
+		t.Fatalf("superseded generation 1 SetSymbols error = %v", err)
+	}
+	if result := <-superseded; result.err != nil {
+		t.Fatalf("generation 2 SetSymbols error = %v", result.err)
+	}
+	quotes, err := monitor.Snapshot(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(quotes))
+	for _, quote := range quotes {
+		got = append(got, quote.Symbol)
+		if quote.Generation != 2 {
+			t.Fatalf("quote %s generation = %d, want 2", quote.Symbol, quote.Generation)
+		}
+	}
+	if !slices.Equal(got, []string{"AAPL", "GOOG"}) {
+		t.Fatalf("final snapshot symbols = %v, want [AAPL GOOG]", got)
 	}
 }
