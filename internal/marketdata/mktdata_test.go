@@ -1708,6 +1708,20 @@ func TestFullSubscriptionQueuePreservesPriceWithNewMetadata(t *testing.T) {
 	}
 }
 
+// A metadata-only update coalesced behind a priced tick inherits the price
+// but must keep the highest revision: a revision inherited as 0 would disable
+// the downstream accept stale gate for the merged update. Tested directly on
+// the merge hook because mailbox pump scheduling cannot force coalescing
+// deterministically.
+func TestMailboxMergeKeepsHighestRevisionBehindPricedTick(t *testing.T) {
+	priced := c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 101}}, 0, 1724000000)
+	metadata := c.QuoteUpdate{Symbol: "AAPL", Name: "Apple", QuoteSource: c.QuoteSourceYahoo}
+	got := mergeCoalescedQuoteUpdates(priced, metadata)
+	if got.Name != "Apple" || got.QuotePrice == nil || got.QuotePrice.Price != 101 || got.Revision != 1724000000 {
+		t.Fatalf("merged mailbox update = %+v, want Apple with price 101 at revision 1724000000", got)
+	}
+}
+
 // Revision 0 updates (Yahoo unary, FX, subscription seeds) and updates from
 // different sources must flow through the mailbox: coalescing is by arrival
 // under the serialized run loop, never by a (source, generation, revision)
@@ -1776,9 +1790,26 @@ func TestMailboxConcurrentDeliverAndReadNeverRegressesPrice(t *testing.T) {
 	wg.Wait()
 }
 
+// Close flushes mailbox values the pump never took into the channel, so a
+// quote acknowledged by deliverQuote stays readable after close even when the
+// pump had not woken yet. Nothing is delivered beyond the buffer capacity.
+func TestSubscriptionCloseFlushesQuoteDeliveredBeforeClose(t *testing.T) {
+	members := map[string]struct{}{"AAPL": {}}
+	sub := newTestSubscription(t, make(chan c.QuoteUpdate, 2), members)
+	deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 100}}, 0, 0), members)
+	sub.closeLocked()
+	quote, open := <-sub.updates
+	if !open || quote.QuotePrice == nil || quote.QuotePrice.Price != 100 {
+		t.Fatalf("flushed quote after close = %+v (open=%t)", quote, open)
+	}
+	if _, open := <-sub.updates; open {
+		t.Fatal("closed subscription channel stayed open")
+	}
+}
+
 // Close lets the pump finish flushing into the channel, so already-buffered
 // quotes remain readable, and then closes the channel. Values still parked in
-// the mailbox are dropped (close wins over delivery).
+// the mailbox are flushed into the remaining buffer capacity.
 func TestSubscriptionCloseDeliversBufferedQuotesThenCloses(t *testing.T) {
 	members := map[string]struct{}{"AAPL": {}}
 	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceYahoo: &testMktDataFeed{}})
@@ -1802,6 +1833,26 @@ func TestSubscriptionCloseDeliversBufferedQuotesThenCloses(t *testing.T) {
 		t.Fatal("closed subscription channel stayed open")
 	}
 	sub.Close() // idempotent
+}
+
+// Pending capacity grows with the subscribed union so a generation change can
+// park a burst across more distinct symbols than the configured queue size.
+func TestRouterPendingCapacityCoversSubscribedUnion(t *testing.T) {
+	symbols := make([]string, 0, 12)
+	for i := range 12 {
+		symbols = append(symbols, fmt.Sprintf("SYM%02d", i))
+	}
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceAlpaca: &testMktDataFeed{}})
+	sub, err := service.Service.Subscribe(symbols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	if capacity := service.router.capacity; capacity < len(symbols) {
+		t.Fatalf("pending capacity = %d, want at least the %d subscribed symbols", capacity, len(symbols))
+	}
 }
 
 func TestQuoteQueueCapacity(t *testing.T) {

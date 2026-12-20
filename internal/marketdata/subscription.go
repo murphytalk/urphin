@@ -12,11 +12,27 @@ import (
 	"github.com/murphytalk/urphin/internal/marketdata/mktfeed"
 )
 
-// mergeCoalescedQuoteUpdates preserves the price of an undelivered update when
-// a metadata-only update for the same symbol arrives behind it.
+// mergeCoalescedQuoteUpdates merges two parked mailbox updates for the same
+// symbol by arrival order (coalescing never compares revisions across
+// sources): the later arrival keeps its identity and price-bearing fields,
+// metadata omitted by it is preserved from the earlier one, and the highest
+// revision survives so the downstream stale gate stays enabled.
 func mergeCoalescedQuoteUpdates(existing, incoming c.QuoteUpdate) c.QuoteUpdate {
 	if incoming.QuotePrice == nil {
 		incoming.QuotePrice = existing.QuotePrice
+	}
+	if incoming.Name == "" {
+		incoming.Name = existing.Name
+	}
+	if existing.Revision > incoming.Revision {
+		incoming.Revision = existing.Revision
+	}
+	incoming.Fundamental = mergeFundamental(incoming.Fundamental, existing.Fundamental)
+	if incoming.QuoteExtended.MarketCap == 0 {
+		incoming.QuoteExtended.MarketCap = existing.QuoteExtended.MarketCap
+	}
+	if incoming.QuoteExtended.Volume == 0 {
+		incoming.QuoteExtended.Volume = existing.QuoteExtended.Volume
 	}
 	return incoming
 }
@@ -93,8 +109,10 @@ func (s *Subscription) Replace(ctx context.Context, symbols, visible []string) (
 	return sub, err
 }
 
-// closeLocked stops outbound delivery, waits for the pump to exit, and closes
-// the update channel so readers observe the remaining buffer and then !ok.
+// closeLocked stops outbound delivery — the queue flushes everything still
+// parked into the channel buffer, so a quote acknowledged by deliverQuote
+// stays readable unless it exceeds the remaining buffer — then closes the
+// update channel so readers observe the remaining buffer and then !ok.
 func (s *Subscription) closeLocked() {
 	if s.closed {
 		return
@@ -215,6 +233,7 @@ func (m *Service) reconcileSymbolsFor(sub *Subscription) {
 // subscribers. Later subscription changes seed only the new subscription.
 func (m *Service) reconcileProviders(sources []c.QuoteSource, sub *Subscription, start bool) {
 	symbols, visible := cloneSymbols(m.symbolUnion()), m.visibleUnion()
+	m.router.ensureCapacity(len(symbols))
 	for _, source := range sources {
 		provider := m.feeds[source]
 		desired := m.providerSymbols(source, symbols)

@@ -103,24 +103,81 @@ func TestCoalescingQueueConcurrentReaderNeverSeesOlderValueAfterNewer(t *testing
 	wg.Wait()
 }
 
+// Delivering under a nil output parks the batch in place. The test waits for
+// the pump to consume its wake-up first, so the batch has already survived one
+// pump iteration under a nil output before SetOutput flushes it.
 func TestCoalescingQueueParksValuesUntilOutputIsSet(t *testing.T) {
 	queue := NewCoalescingQueue[string, int](nil, nil)
 	output := make(chan int, 2)
 	queue.Deliver("A", 1)
 	queue.Deliver("B", 2)
-	queue.SetOutput(output)
-	if got := <-output; got != 1 {
-		t.Fatalf("parked value = %d, want 1", got)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(queue.notify) != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
 	}
-	if got := <-output; got != 2 {
-		t.Fatalf("parked value = %d, want 2", got)
+	queue.SetOutput(output)
+	for want := 1; want <= 2; want++ {
+		select {
+		case got := <-output:
+			if got != want {
+				t.Fatalf("parked value = %d, want %d", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("parked value %d was not delivered after SetOutput", want)
+		}
 	}
 	queue.Close()
 }
 
-func TestCoalescingQueueCloseDropsUndeliveredAndIgnoresLateDeliver(t *testing.T) {
-	// An unbuffered output with no reader parks the pump mid-send so nothing
-	// can reach the output before Close.
+// flush moves a parked batch into the output buffer without blocking and is
+// the only sender after the pump exits. Tested directly because the
+// deliver-then-close race window cannot be forced deterministically from
+// outside the queue.
+func TestCoalescingQueueFlushDeliversParkedBatch(t *testing.T) {
+	output := make(chan int, 2)
+	q := &CoalescingQueue[string, int]{pending: map[string]int{"A": 1, "B": 2}, output: output}
+	q.flush()
+	if got := <-output; got != 1 {
+		t.Fatalf("flushed value = %d, want 1", got)
+	}
+	if got := <-output; got != 2 {
+		t.Fatalf("flushed value = %d, want 2", got)
+	}
+	if len(q.pending) != 0 {
+		t.Fatalf("flush left pending values behind: %v", q.pending)
+	}
+}
+
+// Close flushes parked values into the output buffer without blocking: the
+// first sorted keys fill the remaining buffer, anything beyond it is dropped,
+// and Deliver after Close is a no-op.
+func TestCoalescingQueueCloseFlushesWithinBufferAndDropsOverflow(t *testing.T) {
+	output := make(chan int, 1)
+	queue := NewCoalescingQueue[string, int](output, nil)
+	queue.Deliver("A", 1)
+	queue.Deliver("B", 2)
+	queue.Deliver("C", 3)
+	queue.Close()
+	if got := <-output; got != 1 {
+		t.Fatalf("flushed value = %d, want the first parked key 1", got)
+	}
+	select {
+	case got := <-output:
+		t.Fatalf("flush beyond buffer capacity delivered %d", got)
+	default:
+	}
+	queue.Deliver("A", 2)
+	select {
+	case got := <-output:
+		t.Fatalf("deliver after close produced %d", got)
+	default:
+	}
+	queue.Close() // idempotent
+}
+
+// An unbuffered output with no reader cannot hold anything, so Close delivers
+// nothing even though the values were parked.
+func TestCoalescingQueueCloseWithNoBufferDeliversNothing(t *testing.T) {
 	output := make(chan int)
 	queue := NewCoalescingQueue[string, int](output, nil)
 	queue.Deliver("A", 1)
@@ -128,7 +185,7 @@ func TestCoalescingQueueCloseDropsUndeliveredAndIgnoresLateDeliver(t *testing.T)
 	queue.Close()
 	select {
 	case got := <-output:
-		t.Fatalf("close dropped pending values but delivered %d", got)
+		t.Fatalf("close delivered %d into an unread unbuffered channel", got)
 	default:
 	}
 	queue.Deliver("A", 2)
