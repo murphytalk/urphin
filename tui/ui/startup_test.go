@@ -303,3 +303,28 @@ func TestHomeAndDashboardSharePortfolioWithoutSharingSelection(t *testing.T) {
 		t.Fatal("membership refresh lost the home selection or created an extra subscription")
 	}
 }
+
+// TestRunWiresCommandHistoryPersistence drives ui.Run end to end (through the
+// runProgram seam) and fails when Run stops attaching command history: the
+// stub-added entry only reaches disk because Run wired the FileHistory and
+// closeSession persisted it.
+func TestRunWiresCommandHistoryPersistence(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	feed := newSessionTestFeed(t)
+	app := uiTestApp(&uiTestBackend{lists: []databackend.Watchlist{{Name: "home"}}})
+	app.Cfg = &c.Config{}
+	original := runProgram
+	runProgram = func(m *Model, ctx context.Context) error {
+		m.commandHistory.Add("TX TSLA")
+		return nil
+	}
+	t.Cleanup(func() { runProgram = original })
+	if err := Run(context.Background(), app, feed); err != nil {
+		t.Fatalf("Run error = %v", err)
+	}
+	home, _ := os.UserHomeDir()
+	history, err := os.ReadFile(filepath.Join(home, ".urphin", "history.log"))
+	if err != nil || string(history) != "TX TSLA\n" {
+		t.Fatalf("persisted history = %q, err = %v; want Run-wired persistence", history, err)
+	}
+}
