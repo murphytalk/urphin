@@ -30,14 +30,15 @@ type marketDataResult struct {
 }
 
 type startupModel struct {
-	ctx    context.Context
-	init   func(context.Context) (setup.AppCtx, mktdata.MktData, func() error, func() error, error)
-	spin   spinner.Model
-	app    *Model
-	initMu sync.Mutex
-	close  func() error
-	err    error
-	size   tea.WindowSizeMsg
+	ctx        context.Context
+	init       func(context.Context) (setup.AppCtx, mktdata.MktData, func() error, func() error, error)
+	spin       spinner.Model
+	app        *Model
+	initMu     sync.Mutex
+	close      func() error
+	err        error
+	size       tea.WindowSizeMsg
+	background *tea.BackgroundColorMsg
 }
 
 func RunWithStartup(ctx context.Context, initialize func(context.Context) (setup.AppCtx, mktdata.MktData, func() error, func() error, error)) error {
@@ -83,11 +84,19 @@ func (m *startupModel) Init() tea.Cmd {
 			return startupResult{err: err}
 		}
 		slog.Info("UI startup complete")
-		if home, e := os.UserHomeDir(); e == nil {
-			model.commandHistory = textinput.NewFileHistory(filepath.Join(home, ".urphin", "history.log"), slog.Default())
-		}
+		attachCommandHistory(model)
 		return startupResult{model: model, start: start}
 	})
+}
+
+// attachCommandHistory wires file-backed command history for a UI session;
+// both entry points (Run and RunWithStartup) share it.
+func attachCommandHistory(model *Model) {
+	if home, e := os.UserHomeDir(); e == nil {
+		model.commandHistory = textinput.NewFileHistory(filepath.Join(home, ".urphin", "history.log"), slog.Default())
+	} else {
+		slog.Warn("command history disabled", "error", e)
+	}
 }
 
 func closeSession(model *Model, closeFn func() error) func() error {
@@ -114,10 +123,23 @@ func (m *startupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.app = result.model
-		m.app.Update(m.size)
+		// Replay terminal state that arrived while the spinner was showing:
+		// the app model never saw those messages.
+		var replay tea.Cmd
+		if m.size.Width > 0 && m.size.Height > 0 {
+			updated, cmd := m.app.Update(m.size)
+			m.app = updated.(*Model)
+			replay = cmd
+		}
+		if m.background != nil {
+			updated, cmd := m.app.Update(*m.background)
+			m.app = updated.(*Model)
+			replay = tea.Batch(replay, cmd)
+			m.background = nil
+		}
 		m.app.marketLoading = true
 		m.app.marketSpinner = spinner.New()
-		return m, tea.Batch(m.app.Init(), m.app.marketSpinner.Tick, func() tea.Msg {
+		return m, tea.Batch(replay, m.app.Init(), m.app.marketSpinner.Tick, func() tea.Msg {
 			return marketDataResult{err: result.start()}
 		})
 	}
@@ -156,6 +178,9 @@ func (m *startupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if size, ok := msg.(tea.WindowSizeMsg); ok {
 		m.size = size
+	}
+	if bg, ok := msg.(tea.BackgroundColorMsg); ok {
+		m.background = &bg
 	}
 	if _, ok := msg.(tea.KeyPressMsg); ok && msg.(tea.KeyPressMsg).Keystroke() == "ctrl+c" {
 		return m, tea.Quit
