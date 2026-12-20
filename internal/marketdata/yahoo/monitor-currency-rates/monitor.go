@@ -20,6 +20,11 @@ const (
 	// ttlCurrencyRates is kept short since exchange rates drift continuously.
 	ttlCurrencyRates = time.Hour
 	commandQueueSize = 32
+	// fxRetryBaseDelay starts the exponential backoff for failed FX requests.
+	fxRetryBaseDelay = 30 * time.Second
+	// fxRetryMaxDelay caps the exponential backoff so permanent failures keep
+	// retrying at a bounded rate instead of going silent.
+	fxRetryMaxDelay = 15 * time.Minute
 )
 
 var errMonitorStopped = errors.New("Yahoo currency-rate monitor stopped")
@@ -57,10 +62,11 @@ type rateFetch struct {
 type rateCache struct {
 	rates     c.CurrencyRates
 	expiresAt map[string]time.Time
+	ttl       time.Duration
 }
 
-func newRateCache() rateCache {
-	return rateCache{rates: make(c.CurrencyRates), expiresAt: make(map[string]time.Time)}
+func newRateCache(ttl time.Duration) rateCache {
+	return rateCache{rates: make(c.CurrencyRates), expiresAt: make(map[string]time.Time), ttl: ttl}
 }
 
 func (cache *rateCache) has(key string, now time.Time) bool {
@@ -78,7 +84,7 @@ func (cache *rateCache) has(key string, now time.Time) bool {
 }
 
 func (cache *rateCache) store(rates c.CurrencyRates, now time.Time) {
-	expiresAt := now.Add(ttlCurrencyRates)
+	expiresAt := now.Add(cache.ttl)
 	for key, rate := range rates {
 		cache.rates[key] = rate
 		cache.expiresAt[key] = expiresAt
@@ -93,11 +99,19 @@ func (cache *rateCache) snapshot(now time.Time) c.CurrencyRates {
 }
 
 type fetchResult struct {
-	id        uint64
-	targetID  uint64
-	rates     c.CurrencyRates
-	pairRates c.CurrencyRates
-	err       error
+	id               uint64
+	targetID         uint64
+	rates            c.CurrencyRates
+	pairRates        c.CurrencyRates
+	failedCurrencies []string
+	failedPairs      []string
+	err              error
+}
+
+// retryEntry tracks the backoff state of one failed currency or pair.
+type retryEntry struct {
+	attempts    int
+	nextAttempt time.Time
 }
 
 // MonitorCurrencyRateYahoo owns all target and rate-cache state in one loop.
@@ -113,6 +127,9 @@ type MonitorCurrencyRateYahoo struct {
 	chanRequestCurrencyRates chan []string
 	chanRequestCurrencyPairs chan []string
 	chanError                chan error
+	retryBaseDelay           time.Duration
+	retryMaxDelay            time.Duration
+	rateTTL                  time.Duration
 	stopOnce                 sync.Once
 	stopErr                  error
 }
@@ -126,6 +143,10 @@ type Config struct {
 	ChanRequestCurrencyPairs chan []string
 	ChanError                chan error
 	Cache                    c.Cache
+	// retryBaseDelay and rateTTL pace scheduled retries and in-memory rate
+	// expiry; zero selects the production defaults. Test-only hooks.
+	retryBaseDelay time.Duration
+	rateTTL        time.Duration
 }
 
 // NewMonitorCurrencyRateYahoo creates a Yahoo currency-rate owner.
@@ -135,6 +156,14 @@ func NewMonitorCurrencyRateYahoo(config Config) *MonitorCurrencyRateYahoo {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	retryBase := config.retryBaseDelay
+	if retryBase <= 0 {
+		retryBase = fxRetryBaseDelay
+	}
+	rateTTL := config.rateTTL
+	if rateTTL <= 0 {
+		rateTTL = ttlCurrencyRates
+	}
 	monitor := &MonitorCurrencyRateYahoo{
 		ctx: ctx, cancel: cancel, commands: make(chan command, commandQueueSize), done: make(chan struct{}),
 		unaryAPI: config.UnaryAPI, cache: config.Cache,
@@ -142,6 +171,7 @@ func NewMonitorCurrencyRateYahoo(config Config) *MonitorCurrencyRateYahoo {
 		chanRequestCurrencyRates: config.ChanRequestCurrencyRates,
 		chanRequestCurrencyPairs: config.ChanRequestCurrencyPairs,
 		chanError:                config.ChanError,
+		retryBaseDelay:           retryBase, retryMaxDelay: fxRetryMaxDelay, rateTTL: rateTTL,
 	}
 	go monitor.run()
 	return monitor
@@ -196,8 +226,10 @@ type rateOwner struct {
 	pendingCurrencies   map[string]struct{}
 	requestedPairs      map[string]struct{}
 	pendingPairs        map[string]struct{}
-	retryCurrencies     map[string]struct{}
-	retryPairs          map[string]struct{}
+	retryCurrencies     map[string]*retryEntry
+	retryPairs          map[string]*retryEntry
+	retryTimer          *time.Timer
+	refreshTimer        *time.Timer
 	pendingPublish      bool
 	pendingWaiters      []chan error
 	active              *rateFetch
@@ -212,10 +244,10 @@ type rateOwner struct {
 func (m *MonitorCurrencyRateYahoo) run() {
 	defer close(m.done)
 	owner := &rateOwner{
-		monitor: m, currencyRateCache: newRateCache(), pairRateCache: newRateCache(),
+		monitor: m, currencyRateCache: newRateCache(m.rateTTL), pairRateCache: newRateCache(m.rateTTL),
 		requestedCurrencies: make(map[string]struct{}), pendingCurrencies: make(map[string]struct{}),
 		requestedPairs: make(map[string]struct{}), pendingPairs: make(map[string]struct{}),
-		retryCurrencies: make(map[string]struct{}), retryPairs: make(map[string]struct{}),
+		retryCurrencies: make(map[string]*retryEntry), retryPairs: make(map[string]*retryEntry),
 		results: make(chan fetchResult, 1),
 	}
 	for {
@@ -235,6 +267,13 @@ func (m *MonitorCurrencyRateYahoo) run() {
 			errorUpdates = m.chanError
 			nextError = owner.pendingErrors[0]
 		}
+		var retryC, refreshC <-chan time.Time
+		if owner.retryTimer != nil {
+			retryC = owner.retryTimer.C
+		}
+		if owner.refreshTimer != nil {
+			refreshC = owner.refreshTimer.C
+		}
 
 		select {
 		case <-m.ctx.Done():
@@ -252,6 +291,15 @@ func (m *MonitorCurrencyRateYahoo) run() {
 			owner.requestPairs(pairs)
 		case result := <-owner.results:
 			owner.finish(result)
+		case <-retryC:
+			owner.retryTimer = nil
+			now := time.Now()
+			owner.retryDue(now)
+			owner.startNext()
+			owner.scheduleRetry()
+		case <-refreshC:
+			owner.refreshTimer = nil
+			owner.refreshExpired(time.Now())
 		case updates <- owner.pendingUpdate:
 			owner.pendingUpdate = nil
 		case errorUpdates <- nextError:
@@ -282,11 +330,11 @@ func (owner *rateOwner) handle(cmd command) bool {
 }
 
 func (owner *rateOwner) setTarget(target string, reply chan error) {
-	owner.retryPending()
+	owner.retryDue(time.Now())
 	publish := owner.pendingPublish
 	owner.targetID++
 	owner.targetCurrency = target
-	owner.currencyRateCache = newRateCache()
+	owner.currencyRateCache = newRateCache(owner.monitor.rateTTL)
 	owner.pendingUpdate = nil
 	owner.pendingPublish = false
 	if owner.active != nil {
@@ -303,11 +351,12 @@ func (owner *rateOwner) setTarget(target string, reply chan error) {
 		owner.pendingPairs[pair] = struct{}{}
 	}
 	owner.pendingWaiters = append(owner.pendingWaiters, reply)
+	owner.scheduleRefresh(time.Now())
 	owner.startNext()
 }
 
 func (owner *rateOwner) request(currencies []string) {
-	owner.retryPending()
+	owner.retryDue(time.Now())
 	for _, currency := range currencies {
 		if currency == "" {
 			continue
@@ -327,7 +376,7 @@ func (owner *rateOwner) request(currencies []string) {
 }
 
 func (owner *rateOwner) requestPairs(pairs []string) {
-	owner.retryPending()
+	owner.retryDue(time.Now())
 	for _, pair := range pairs {
 		from, to, ok := c.ParseCurrencyPair(pair)
 		if !ok || from == to {
@@ -348,18 +397,100 @@ func (owner *rateOwner) requestPairs(pairs []string) {
 	owner.startNext()
 }
 
-func (owner *rateOwner) retryPending() {
-	for currency := range owner.retryCurrencies {
+// retryDue moves entries whose backoff elapsed back into the pending queues.
+func (owner *rateOwner) retryDue(now time.Time) {
+	for currency, entry := range owner.retryCurrencies {
+		if now.Before(entry.nextAttempt) {
+			continue
+		}
+		delete(owner.retryCurrencies, currency)
 		owner.pendingCurrencies[currency] = struct{}{}
 	}
-	owner.retryCurrencies = make(map[string]struct{})
-	for pair := range owner.retryPairs {
+	for pair, entry := range owner.retryPairs {
+		if now.Before(entry.nextAttempt) {
+			continue
+		}
+		delete(owner.retryPairs, pair)
 		owner.pendingPairs[pair] = struct{}{}
 	}
-	owner.retryPairs = make(map[string]struct{})
 	if len(owner.pendingCurrencies) > 0 || len(owner.pendingPairs) > 0 {
 		owner.pendingPublish = true
 	}
+}
+
+// deferRetry schedules one failed symbol for a later attempt with exponential
+// backoff. Retries are unlimited but rate-capped so permanent failures keep
+// retrying at a bounded rate instead of blocking healthy symbols.
+func (owner *rateOwner) deferRetry(entries map[string]*retryEntry, key string, now time.Time) {
+	entry, exists := entries[key]
+	if !exists {
+		entry = &retryEntry{}
+	}
+	entry.attempts++
+	delay := owner.monitor.retryBaseDelay
+	for i := 1; i < entry.attempts && delay < owner.monitor.retryMaxDelay; i++ {
+		delay *= 2
+	}
+	entry.nextAttempt = now.Add(min(delay, owner.monitor.retryMaxDelay))
+	entries[key] = entry
+}
+
+func (owner *rateOwner) scheduleRetry() {
+	if owner.retryTimer != nil {
+		owner.retryTimer.Stop()
+		owner.retryTimer = nil
+	}
+	var earliest time.Time
+	for _, entry := range owner.retryCurrencies {
+		if earliest.IsZero() || entry.nextAttempt.Before(earliest) {
+			earliest = entry.nextAttempt
+		}
+	}
+	for _, entry := range owner.retryPairs {
+		if earliest.IsZero() || entry.nextAttempt.Before(earliest) {
+			earliest = entry.nextAttempt
+		}
+	}
+	if earliest.IsZero() {
+		return
+	}
+	owner.retryTimer = time.NewTimer(max(time.Until(earliest), 0))
+}
+
+// refreshExpired re-requests every configured symbol so expired in-memory
+// rates are refreshed without new external traffic. Expired quotes are only
+// replaced, never zeroed: consumers keep the last known value until a fresh
+// rate arrives.
+func (owner *rateOwner) refreshExpired(now time.Time) {
+	if len(owner.requestedCurrencies) > 0 {
+		owner.request(slices.Sorted(maps.Keys(owner.requestedCurrencies)))
+	}
+	if len(owner.requestedPairs) > 0 {
+		owner.requestPairs(slices.Sorted(maps.Keys(owner.requestedPairs)))
+	}
+	owner.scheduleRefresh(now)
+}
+
+func (owner *rateOwner) scheduleRefresh(now time.Time) {
+	if owner.refreshTimer != nil {
+		owner.refreshTimer.Stop()
+		owner.refreshTimer = nil
+	}
+	var earliest time.Time
+	for _, at := range owner.currencyRateCache.expiresAt {
+		if earliest.IsZero() || at.Before(earliest) {
+			earliest = at
+		}
+	}
+	for _, at := range owner.pairRateCache.expiresAt {
+		if earliest.IsZero() || at.Before(earliest) {
+			earliest = at
+		}
+	}
+	if earliest.IsZero() {
+		return
+	}
+	owner.refreshTimer = time.NewTimer(max(earliest.Sub(now), 0))
 }
 
 func (owner *rateOwner) startNext() {
@@ -388,21 +519,23 @@ func (owner *rateOwner) startNext() {
 	owner.workers.Add(1)
 	go func() {
 		defer owner.workers.Done()
-		rates, pairRates, err := owner.fetchRates(ctx, currencies, pairs, fetch.target)
+		rates, pairRates, failedCurrencies, failedPairs, err := owner.fetchRates(ctx, currencies, pairs, fetch.target)
 		select {
-		case owner.results <- fetchResult{id: fetch.id, targetID: fetch.targetID, rates: rates, pairRates: pairRates, err: err}:
+		case owner.results <- fetchResult{
+			id: fetch.id, targetID: fetch.targetID, rates: rates, pairRates: pairRates,
+			failedCurrencies: failedCurrencies, failedPairs: failedPairs, err: err,
+		}:
 		case <-owner.monitor.ctx.Done():
 		}
 	}()
 }
 
-func (owner *rateOwner) fetchRates(ctx context.Context, currencies, pairs []string, target string) (c.CurrencyRates, c.CurrencyRates, error) {
+// fetchRates resolves currencies and pairs independently: a failure in one
+// group leaves the other group's results intact.
+func (owner *rateOwner) fetchRates(ctx context.Context, currencies, pairs []string, target string) (c.CurrencyRates, c.CurrencyRates, []string, []string, error) {
 	resolved := make(c.CurrencyRates, len(currencies))
 	toFetch := make([]string, 0, len(currencies))
 	for _, currency := range currencies {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
 		var cached c.CurrencyRate
 		if owner.monitor.cache != nil && owner.monitor.cache.Get(currencyRateKey(currency, target), &cached) {
 			resolved[currency] = cached
@@ -410,28 +543,54 @@ func (owner *rateOwner) fetchRates(ctx context.Context, currencies, pairs []stri
 		}
 		toFetch = append(toFetch, currency)
 	}
-	if len(toFetch) == 0 {
-		pairRates, err := owner.fetchPairRates(ctx, pairs)
-		return resolved, pairRates, err
-	}
-	if owner.monitor.unaryAPI == nil {
-		return nil, nil, errors.New("Yahoo API is required")
-	}
-	rates, err := owner.monitor.unaryAPI.GetCurrencyRates(ctx, toFetch, target)
-	if err != nil {
-		return nil, nil, err
-	}
-	for currency, rate := range rates {
-		resolved[currency] = rate
-		if owner.monitor.cache != nil {
-			owner.monitor.cache.Set(currencyRateKey(currency, target), rate, ttlCurrencyRates)
-		}
-	}
-	pairRates, err := owner.fetchPairRates(ctx, pairs)
-	return resolved, pairRates, err
+	failedCurrencies, fetchErr := owner.fetchCurrencyBatch(ctx, toFetch, target, func(from string) string { return from }, resolved)
+	pairRates, failedPairs, pairErr := owner.fetchPairRates(ctx, pairs)
+	return resolved, pairRates, failedCurrencies, failedPairs, errors.Join(fetchErr, pairErr)
 }
 
-func (owner *rateOwner) fetchPairRates(ctx context.Context, pairs []string) (c.CurrencyRates, error) {
+// fetchCurrencyBatch resolves from -> target rates into resolved (keyed by
+// keyFor) and the cache. On a batch error it splits the batch per symbol so
+// one broken currency cannot poison its peers.
+func (owner *rateOwner) fetchCurrencyBatch(ctx context.Context, currencies []string, target string, keyFor func(from string) string, resolved c.CurrencyRates) ([]string, error) {
+	if len(currencies) == 0 {
+		return nil, nil
+	}
+	if owner.monitor.unaryAPI == nil {
+		return slices.Clone(currencies), errors.New("Yahoo API is required")
+	}
+	rates, err := owner.monitor.unaryAPI.GetCurrencyRates(ctx, currencies, target)
+	if err == nil {
+		owner.storeCurrencyRates(rates, target, keyFor, resolved)
+		return nil, nil
+	}
+	failed := make([]string, 0, len(currencies))
+	for _, currency := range currencies {
+		if ctx.Err() != nil {
+			failed = append(failed, currency)
+			continue
+		}
+		single, singleErr := owner.monitor.unaryAPI.GetCurrencyRates(ctx, []string{currency}, target)
+		if singleErr != nil {
+			failed = append(failed, currency)
+			continue
+		}
+		owner.storeCurrencyRates(single, target, keyFor, resolved)
+	}
+	return failed, err
+}
+
+func (owner *rateOwner) storeCurrencyRates(rates c.CurrencyRates, target string, keyFor func(from string) string, resolved c.CurrencyRates) {
+	for currency, rate := range rates {
+		resolved[keyFor(currency)] = rate
+		if owner.monitor.cache != nil {
+			owner.monitor.cache.Set(currencyRateKey(currency, target), rate, owner.monitor.rateTTL)
+		}
+	}
+}
+
+// fetchPairRates resolves cross pairs per quote-currency group; a failing
+// group only fails its own pairs.
+func (owner *rateOwner) fetchPairRates(ctx context.Context, pairs []string) (c.CurrencyRates, []string, error) {
 	resolved := make(c.CurrencyRates, len(pairs))
 	byTarget := make(map[string][]string)
 	for _, pair := range pairs {
@@ -446,29 +605,16 @@ func (owner *rateOwner) fetchPairRates(ctx context.Context, pairs []string) (c.C
 		}
 		byTarget[to] = append(byTarget[to], from)
 	}
-	if len(byTarget) == 0 {
-		return resolved, nil
-	}
-	if owner.monitor.unaryAPI == nil {
-		return nil, errors.New("Yahoo API is required")
-	}
-	for target, currencies := range byTarget {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	var failedPairs []string
+	var fetchErr error
+	for _, target := range slices.Sorted(maps.Keys(byTarget)) {
+		failed, err := owner.fetchCurrencyBatch(ctx, byTarget[target], target, func(from string) string { return from + target }, resolved)
+		for _, currency := range failed {
+			failedPairs = append(failedPairs, currency+target)
 		}
-		rates, err := owner.monitor.unaryAPI.GetCurrencyRates(ctx, currencies, target)
-		if err != nil {
-			return nil, err
-		}
-		for from, rate := range rates {
-			pair := from + target
-			resolved[pair] = rate
-			if owner.monitor.cache != nil {
-				owner.monitor.cache.Set(currencyRateKey(from, target), rate, ttlCurrencyRates)
-			}
-		}
+		fetchErr = errors.Join(fetchErr, err)
 	}
-	return resolved, nil
+	return resolved, failedPairs, fetchErr
 }
 
 func (owner *rateOwner) finish(result fetchResult) {
@@ -479,31 +625,39 @@ func (owner *rateOwner) finish(result fetchResult) {
 	owner.active = nil
 	fetch.cancel()
 	if result.targetID == owner.targetID && fetch.targetID == owner.targetID {
-		if result.err != nil {
-			for _, currency := range fetch.currencies {
-				owner.retryCurrencies[currency] = struct{}{}
-			}
-			for _, pair := range fetch.pairs {
-				owner.retryPairs[pair] = struct{}{}
-			}
-			owner.pendingPublish = owner.pendingPublish || fetch.publish
-			if owner.monitor.chanError != nil {
-				owner.pendingErrors = append(owner.pendingErrors, result.err)
-			}
-		} else {
-			now := time.Now()
+		now := time.Now()
+		if len(result.rates) > 0 {
 			owner.currencyRateCache.store(result.rates, now)
-			owner.pairRateCache.store(result.pairRates, now)
 			for currency := range result.rates {
 				owner.requestedCurrencies[currency] = struct{}{}
 			}
-			if fetch.publish {
-				rates := owner.currencyRateCache.snapshot(now)
-				maps.Copy(rates, owner.pairRateCache.snapshot(now))
+		}
+		if len(result.pairRates) > 0 {
+			owner.pairRateCache.store(result.pairRates, now)
+		}
+		if result.err != nil {
+			for _, currency := range result.failedCurrencies {
+				owner.deferRetry(owner.retryCurrencies, currency, now)
+			}
+			for _, pair := range result.failedPairs {
+				owner.deferRetry(owner.retryPairs, pair, now)
+			}
+			if owner.monitor.chanError != nil {
+				owner.pendingErrors = append(owner.pendingErrors, result.err)
+			}
+			owner.completeWaiters(fetch.waiters, result.err)
+		} else {
+			owner.completeWaiters(fetch.waiters, nil)
+		}
+		if fetch.publish && (result.err == nil || len(result.rates) > 0 || len(result.pairRates) > 0) {
+			rates := owner.currencyRateCache.snapshot(now)
+			maps.Copy(rates, owner.pairRateCache.snapshot(now))
+			if len(rates) > 0 {
 				owner.pendingUpdate = rates
 			}
 		}
-		owner.completeWaiters(fetch.waiters, nil)
+		owner.scheduleRetry()
+		owner.scheduleRefresh(now)
 	}
 	owner.startNext()
 }
@@ -522,6 +676,12 @@ func (owner *rateOwner) completeWaiters(waiters []chan error, err error) {
 }
 
 func (owner *rateOwner) shutdown(err error) {
+	if owner.retryTimer != nil {
+		owner.retryTimer.Stop()
+	}
+	if owner.refreshTimer != nil {
+		owner.refreshTimer.Stop()
+	}
 	if owner.active != nil {
 		owner.active.cancel()
 		owner.completeWaiters(owner.active.waiters, err)
