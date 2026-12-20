@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"time"
 
 	c "github.com/murphytalk/urphin/internal"
 )
@@ -47,6 +48,11 @@ func currencyRateQuotes(pairs []string, rates c.CurrencyRates) []c.AssetQuote {
 	return quotes
 }
 
+// fxQueueSendTimeout bounds how long requestFxPairRates blocks on a full
+// request queue. Callers hold Service.mu while sending; the Yahoo monitors
+// drain their queues continuously, so a short wait usually succeeds.
+const fxQueueSendTimeout = 250 * time.Millisecond
+
 func requestFxPairRates(ctx context.Context, pairs []string, targetCurrency string, requests, pairRequests chan<- []string) error {
 	if targetCurrency == "" {
 		targetCurrency = "USD"
@@ -70,24 +76,29 @@ func requestFxPairRates(ctx context.Context, pairs []string, targetCurrency stri
 		}
 	}
 	if len(currencies) > 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case requests <- cloneSymbols(currencies):
-		default:
-			return errors.New("FX rate request queue is full")
+		if err := sendFxRequest(ctx, requests, cloneSymbols(currencies)); err != nil {
+			return err
 		}
 	}
 	if len(directPairs) > 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case pairRequests <- directPairs:
-		default:
-			return errors.New("FX pair rate request queue is full")
+		if err := sendFxRequest(ctx, pairRequests, directPairs); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func sendFxRequest(ctx context.Context, requests chan<- []string, symbols []string) error {
+	timeout := time.NewTimer(fxQueueSendTimeout)
+	defer timeout.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case requests <- symbols:
+		return nil
+	case <-timeout.C:
+		return errors.New("FX rate request queue stayed full")
+	}
 }
 
 func (o *Service) handleRates(rates c.CurrencyRates) {
