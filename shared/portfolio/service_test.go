@@ -249,28 +249,47 @@ func TestAllocationRefreshOwnsMapsAndPreservesDemand(t *testing.T) {
 }
 
 func TestMergeQuoteNewSymbolInvalidPriceStoresNoPrice(t *testing.T) {
-	quotes := map[string]c.AssetQuote{}
-	for _, price := range []float64{0, math.NaN(), math.Inf(1), math.Inf(-1), -5} {
-		got := MergeQuote(quotes, c.QuoteUpdate{
-			Symbol: "NEW", Name: "NewCo", Class: c.AssetClassStock,
-			Currency:   c.Currency{FromCurrencyCode: "USD"},
-			QuotePrice: &c.QuotePrice{Price: price},
-			Meta:       c.Meta{SymbolInSourceAPI: "NEW.Yahoo"},
+	// Fresh map per price: every case must exercise the new-symbol (!exists)
+	// branch, so a shared map that only leaves price 0 unseen cannot hide it.
+	for name, price := range map[string]float64{"zero": 0, "NaN": math.NaN(), "+Inf": math.Inf(1), "-Inf": math.Inf(-1), "negative": -5} {
+		t.Run(name, func(t *testing.T) {
+			quotes := map[string]c.AssetQuote{}
+			got := MergeQuote(quotes, c.QuoteUpdate{
+				Symbol: "NEW", Name: "NewCo", Class: c.AssetClassStock,
+				Currency:   c.Currency{FromCurrencyCode: "USD"},
+				QuotePrice: &c.QuotePrice{Price: price},
+				Meta:       c.Meta{SymbolInSourceAPI: "NEW.Yahoo"},
+			})
+			stored, exists := quotes["NEW"]
+			if !exists || stored.QuotePrice.Price != 0 || stored.QuotePrice.Usable(stored.Class) {
+				t.Fatalf("new symbol stored unusable price %v: %+v", price, stored.QuotePrice)
+			}
+			if got.Name != "NewCo" || got.Meta.SymbolInSourceAPI != "NEW.Yahoo" {
+				t.Fatalf("metadata lost on new-symbol invalid price: %+v", got)
+			}
+			// A subsequent valid price still lands.
+			got = MergeQuote(quotes, c.QuoteUpdate{Symbol: "NEW", QuotePrice: &c.QuotePrice{Price: 42}})
+			if got.QuotePrice.Price != 42 {
+				t.Fatalf("valid price after invalid update: %+v", got.QuotePrice)
+			}
 		})
-		if got.QuotePrice.Price != 0 {
-			t.Fatalf("new symbol stored unusable price %v: %+v", price, got.QuotePrice)
-		}
-		if got.Name != "NewCo" || got.Meta.SymbolInSourceAPI != "NEW.Yahoo" {
-			t.Fatalf("metadata lost on new-symbol invalid price: %+v", got)
-		}
-		if quotes["NEW"].QuotePrice.Price != 0 {
-			t.Fatalf("stored quote carries unusable price %v: %+v", price, quotes["NEW"].QuotePrice)
-		}
 	}
-	// A subsequent valid price still lands.
-	got := MergeQuote(quotes, c.QuoteUpdate{Symbol: "NEW", QuotePrice: &c.QuotePrice{Price: 42}})
-	if got.QuotePrice.Price != 42 {
-		t.Fatalf("valid price after invalid updates: %+v", got.QuotePrice)
+}
+
+func TestMergeQuoteInheritsPriorClassBeforeValidatingPrice(t *testing.T) {
+	quotes := map[string]c.AssetQuote{}
+	MergeQuote(quotes, c.QuoteUpdate{Symbol: "ES", Class: c.AssetClassFutures, QuotePrice: &c.QuotePrice{Price: 100}})
+	got := MergeQuote(quotes, c.QuoteUpdate{Symbol: "ES", QuotePrice: &c.QuotePrice{Price: -12.5}})
+	if got.Class != c.AssetClassFutures || got.QuotePrice.Price != -12.5 {
+		t.Fatalf("classless priced update lost prior futures class or its negative price: %+v", got)
+	}
+	got = MergeQuote(quotes, c.QuoteUpdate{Symbol: "ES", QuotePrice: &c.QuotePrice{Price: 50}})
+	if got.Class != c.AssetClassFutures {
+		t.Fatalf("positive priced update reset prior class: %+v", got)
+	}
+	got = MergeQuote(quotes, c.QuoteUpdate{Symbol: "ES", QuotePrice: &c.QuotePrice{Price: -3}})
+	if got.QuotePrice.Price != -3 {
+		t.Fatalf("negative futures price rejected after classless update: %+v", got)
 	}
 }
 
