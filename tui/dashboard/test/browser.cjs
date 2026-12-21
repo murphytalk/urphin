@@ -67,7 +67,7 @@ async function run() {
       const tile = name => groups.find(group => group.textContent.includes(name))?.querySelector('rect')?.getAttribute('fill');
       return tile('Energy') !== energy && tile('Technology') === technology;
     }, { technology: technologyBeforeExtreme, energy: energyBeforeExtreme }, options);
-    assert.deepEqual(await counts(context), { refreshes: 2, streams: 2 });
+    assert.deepEqual(await counts(context), { refreshes: 0, streams: 2 });
 
     await first.selectOption('#scope', 'list:ALL');
     await expectRows(first, ['LONG']);
@@ -132,7 +132,7 @@ async function run() {
       const result = await (await fetch('/test/counts')).json();
       return result.streams === 2;
     }, null, options);
-    assert.deepEqual(await counts(context), { refreshes: 2, streams: 2 });
+    assert.deepEqual(await counts(context), { refreshes: 0, streams: 2 });
 
     await first.locator('#scope').focus();
     await first.locator('#scope option').first().evaluate(option => { window.originalOption = option; });
@@ -152,7 +152,7 @@ async function run() {
     await live(second);
     assert.equal(await first.locator('#scope').inputValue(), 'list:ALL');
     assert.equal(await second.locator('#scope').inputValue(), '__all');
-    assert.equal((await counts(context)).refreshes, 2);
+    assert.equal((await counts(context)).refreshes, 0);
 
     await action(context, 'fail');
     await first.getByRole('button', { name: 'Refresh portfolio' }).click();

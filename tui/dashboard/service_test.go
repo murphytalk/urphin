@@ -843,3 +843,65 @@ func TestSectorColorsUseFixedScaleAndReachChartJSON(t *testing.T) {
 		}
 	}
 }
+
+type countingPortfolioFixture struct {
+	*snapshotFixture
+	refreshes int
+}
+
+func (f *countingPortfolioFixture) Refresh(context.Context) error {
+	f.mu.Lock()
+	f.refreshes++
+	f.mu.Unlock()
+	return nil
+}
+
+func TestHandlePageRefreshesOnlyWhenExplicitlyRequested(t *testing.T) {
+	s, base := fixtureDashboard(t, []databackend.Watchlist{{Name: "Growth", Tickers: []string{"A"}}}, []fin.DashboardHolding{{Symbol: "A", Currency: "USD", Shares: 1, Price: 10}}, nil)
+	fixture := &countingPortfolioFixture{snapshotFixture: base}
+	s.portfolio = fixture
+
+	// Full-page load serves observed snapshot without Refresh.
+	w := httptest.NewRecorder()
+	s.handlePage(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != http.StatusOK || fixture.refreshes != 0 {
+		t.Fatalf("GET / code=%d refreshes=%d, want 200 and 0", w.Code, fixture.refreshes)
+	}
+
+	// HTMX load without refresh=1 serves observed snapshot without Refresh.
+	req := httptest.NewRequest("GET", "/?scope=list%3AGrowth", nil)
+	req.Header.Set("HX-Request", "true")
+	w = httptest.NewRecorder()
+	s.handlePage(w, req)
+	if w.Code != http.StatusOK || fixture.refreshes != 0 {
+		t.Fatalf("HX GET code=%d refreshes=%d, want 200 and 0", w.Code, fixture.refreshes)
+	}
+
+	// Stale deleted list: scope falls back to __all without requiring refresh=1.
+	w = httptest.NewRecorder()
+	s.handlePage(w, httptest.NewRequest("GET", "/?scope=list%3ADeleted", nil))
+	if w.Code != http.StatusOK || fixture.refreshes != 0 || !strings.Contains(w.Body.String(), `value="__all" selected`) {
+		t.Fatalf("stale list scope code=%d refreshes=%d", w.Code, fixture.refreshes)
+	}
+
+	// Unknown non-list scope still returns 400.
+	w = httptest.NewRecorder()
+	s.handlePage(w, httptest.NewRequest("GET", "/?scope=missing", nil))
+	if w.Code != http.StatusBadRequest || fixture.refreshes != 0 {
+		t.Fatalf("unknown scope code=%d refreshes=%d, want 400 and 0", w.Code, fixture.refreshes)
+	}
+
+	// Explicit refresh=1 triggers Refresh for both full-page and HTMX requests.
+	w = httptest.NewRecorder()
+	s.handlePage(w, httptest.NewRequest("GET", "/?refresh=1", nil))
+	if w.Code != http.StatusOK || fixture.refreshes != 1 {
+		t.Fatalf("GET /?refresh=1 code=%d refreshes=%d, want 200 and 1", w.Code, fixture.refreshes)
+	}
+	req = httptest.NewRequest("GET", "/?refresh=1&scope=list%3AGrowth", nil)
+	req.Header.Set("HX-Request", "true")
+	w = httptest.NewRecorder()
+	s.handlePage(w, req)
+	if w.Code != http.StatusOK || fixture.refreshes != 2 {
+		t.Fatalf("HX GET /?refresh=1 code=%d refreshes=%d, want 200 and 2", w.Code, fixture.refreshes)
+	}
+}
