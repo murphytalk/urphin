@@ -12,6 +12,31 @@ import (
 	"github.com/murphytalk/urphin/internal/marketdata/mktfeed"
 )
 
+// mergeCoalescedQuoteUpdates merges two parked mailbox updates for the same
+// symbol by arrival order (coalescing never compares revisions across
+// sources): the later arrival keeps its identity and price-bearing fields,
+// metadata omitted by it is preserved from the earlier one, and the highest
+// revision survives so the downstream stale gate stays enabled.
+func mergeCoalescedQuoteUpdates(existing, incoming c.QuoteUpdate) c.QuoteUpdate {
+	if incoming.QuotePrice == nil {
+		incoming.QuotePrice = existing.QuotePrice
+	}
+	if incoming.Name == "" {
+		incoming.Name = existing.Name
+	}
+	if existing.Revision > incoming.Revision {
+		incoming.Revision = existing.Revision
+	}
+	incoming.Fundamental = mergeFundamental(incoming.Fundamental, existing.Fundamental)
+	if incoming.QuoteExtended.MarketCap == 0 {
+		incoming.QuoteExtended.MarketCap = existing.QuoteExtended.MarketCap
+	}
+	if incoming.QuoteExtended.Volume == 0 {
+		incoming.QuoteExtended.Volume = existing.QuoteExtended.Volume
+	}
+	return incoming
+}
+
 const subscriptionChannelSize = 64
 
 type Subscription struct {
@@ -19,7 +44,11 @@ type Subscription struct {
 	symbols map[string]struct{}
 	visible []string
 	updates chan c.QuoteUpdate
-	closed  bool // guarded by service.mu
+	// outbound coalesces per symbol; its pump is the only sender on updates,
+	// so concurrent readers can never observe an older tick after a newer
+	// one (C3).
+	outbound *mktfeed.CoalescingQueue[string, c.QuoteUpdate]
+	closed   bool // guarded by service.mu
 }
 
 func (s *Subscription) Updates() <-chan c.QuoteUpdate { return s.updates }
@@ -80,11 +109,23 @@ func (s *Subscription) Replace(ctx context.Context, symbols, visible []string) (
 	return sub, err
 }
 
-func (s *Subscription) removeLocked() {
+// closeLocked stops outbound delivery — the queue flushes everything still
+// parked into the channel buffer, so a quote acknowledged by deliverQuote
+// stays readable unless it exceeds the remaining buffer — then closes the
+// update channel so readers observe the remaining buffer and then !ok.
+func (s *Subscription) closeLocked() {
+	if s.closed {
+		return
+	}
 	s.closed = true
+	s.outbound.Close()
+	close(s.updates)
+}
+
+func (s *Subscription) removeLocked() {
 	delete(s.service.subscribers, s)
 	slog.Debug("Market-data subscription closed", "symbol_count", len(s.symbols), "subscriber_count", len(s.service.subscribers))
-	close(s.updates)
+	s.closeLocked()
 	union := s.service.routingUnion()
 	for symbol := range s.symbols {
 		if _, remains := union[symbol]; !remains {
@@ -155,7 +196,9 @@ func (m *Service) subscribeLocked(symbols, visible []string, old *Subscription) 
 			return nil, nil, fmt.Errorf("visible symbol %q is not subscribed", symbol)
 		}
 	}
-	sub := &Subscription{service: m, symbols: members, visible: slices.Clone(visible), updates: make(chan c.QuoteUpdate, max(subscriptionChannelSize, len(members)))}
+	sub := &Subscription{service: m, symbols: members, visible: slices.Clone(visible), updates: make(chan c.QuoteUpdate, max(subscriptionChannelSize, len(members))),
+		outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](nil, mergeCoalescedQuoteUpdates)}
+	sub.outbound.SetOutput(sub.updates)
 	m.subscribers[sub] = struct{}{}
 	if old != nil {
 		old.removeLocked()
@@ -190,6 +233,7 @@ func (m *Service) reconcileSymbolsFor(sub *Subscription) {
 // subscribers. Later subscription changes seed only the new subscription.
 func (m *Service) reconcileProviders(sources []c.QuoteSource, sub *Subscription, start bool) {
 	symbols, visible := cloneSymbols(m.symbolUnion()), m.visibleUnion()
+	m.router.ensureCapacity(len(symbols))
 	for _, source := range sources {
 		provider := m.feeds[source]
 		desired := m.providerSymbols(source, symbols)

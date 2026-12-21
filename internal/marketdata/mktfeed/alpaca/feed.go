@@ -61,12 +61,15 @@ type quoteEntry struct {
 // MktDataFeed exposes compatibility methods over one owner goroutine.
 type MktDataFeed struct {
 	*actor.Client
-	ctx                  context.Context
-	cancel               context.CancelFunc
-	snapshotClient       snapshotClient
-	streamClientFactory  streamClientFactory
-	chanError            chan error
-	chanUpdateAssetQuote chan<- c.QuoteUpdate
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	snapshotClient      snapshotClient
+	streamClientFactory streamClientFactory
+	chanError           chan error
+	// outbound coalesces quote bursts per symbol toward Service.chanQuotes so
+	// a market-open burst overwrites stale ticks for the same symbol instead
+	// of dropping other symbols (E2).
+	outbound *mktfeed.CoalescingQueue[string, c.QuoteUpdate]
 
 	commands     chan actor.Command
 	events       chan feedEvent
@@ -101,17 +104,17 @@ func NewMktDataFeed(config Config) (*MktDataFeed, error) {
 		streamFactory = newStreamClient(config.Credentials)
 	}
 	feed := &MktDataFeed{
-		ctx:                  ctx,
-		cancel:               cancel,
-		snapshotClient:       snapshotter,
-		streamClientFactory:  streamFactory,
-		chanError:            config.ChanError,
-		chanUpdateAssetQuote: config.ChanUpdateAssetQuote,
-		commands:             make(chan actor.Command, commandBufferSize),
-		events:               make(chan feedEvent, eventBufferSize),
-		snapshotJobs:         make(chan snapshotJob, workerBufferSize),
-		streamJobs:           make(chan streamJob, 1),
-		done:                 make(chan struct{}),
+		ctx:                 ctx,
+		cancel:              cancel,
+		snapshotClient:      snapshotter,
+		streamClientFactory: streamFactory,
+		chanError:           config.ChanError,
+		outbound:            mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](config.ChanUpdateAssetQuote, nil),
+		commands:            make(chan actor.Command, commandBufferSize),
+		events:              make(chan feedEvent, eventBufferSize),
+		snapshotJobs:        make(chan snapshotJob, workerBufferSize),
+		streamJobs:          make(chan streamJob, 1),
+		done:                make(chan struct{}),
 	}
 	feed.Client = actor.NewClient(feed.commands, feed.done, &feed.terminal, errFeedStopped)
 	go feed.run()
@@ -253,6 +256,7 @@ func (m *MktDataFeed) run() {
 	}
 	terminal, stopCommands, pendingCommands := owner.loop()
 	m.cancel()
+	m.outbound.Close()
 	workersDone := make(chan struct{})
 	go func() {
 		workers.Wait()
@@ -486,7 +490,7 @@ func (o *feedOwner) handleCommand(command actor.Command) {
 	case actor.GetSnapshot:
 		command.Complete(actor.Result{Generation: o.version, Quotes: o.snapshotQuotes()})
 	case actor.SetQuoteUpdates:
-		o.feed.chanUpdateAssetQuote = command.QuoteUpdates
+		o.feed.outbound.SetOutput(command.QuoteUpdates)
 		command.Complete(actor.Result{Generation: o.version})
 	case actor.GetFreshSnapshot:
 		o.requestFreshSnapshot(command)
@@ -797,12 +801,7 @@ func (o *feedOwner) handleQuote(quote stream.Quote) {
 	entry.live = true
 	o.quotes[quote.Symbol] = entry
 	update := c.NewQuoteUpdate(entry.quote, o.version, quote.Timestamp.UnixNano())
-	if o.feed.chanUpdateAssetQuote != nil {
-		select {
-		case o.feed.chanUpdateAssetQuote <- update:
-		default:
-		}
-	}
+	o.feed.outbound.Deliver(quote.Symbol, update)
 }
 
 func (o *feedOwner) reportError(err error) {

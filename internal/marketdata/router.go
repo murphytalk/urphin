@@ -2,6 +2,7 @@ package mktdata
 
 import (
 	"log/slog"
+	"maps"
 	"slices"
 	"sync/atomic"
 
@@ -19,15 +20,33 @@ type router struct {
 	versions     map[c.QuoteSource]map[string]quoteVersion
 	fundamentals map[string]c.AssetQuote
 	generations  map[c.QuoteSource]int
-	pending      map[c.QuoteSource]map[int][]c.QuoteUpdate
-	sequence     uint64
-	latest       atomic.Uint64
+	// pending parks future-generation updates per symbol so a burst overwrites
+	// stale ticks for the same symbol instead of crowding out other symbols
+	// (E2). Capacity bounds distinct parked symbols; ensureCapacity keeps it at
+	// or above the subscribed union so a demanded symbol is never dropped.
+	pending  map[c.QuoteSource]map[int]map[string]c.QuoteUpdate
+	capacity int
+	sequence uint64
+	latest   atomic.Uint64
 }
 
-func newRouter() router {
+func newRouter(capacity int) router {
+	if capacity <= 0 {
+		capacity = quoteChanSize
+	}
 	return router{
 		versions: make(map[c.QuoteSource]map[string]quoteVersion), fundamentals: make(map[string]c.AssetQuote),
-		generations: make(map[c.QuoteSource]int), pending: make(map[c.QuoteSource]map[int][]c.QuoteUpdate),
+		generations: make(map[c.QuoteSource]int), pending: make(map[c.QuoteSource]map[int]map[string]c.QuoteUpdate),
+		capacity: capacity,
+	}
+}
+
+// ensureCapacity grows pending so a generation change can park every demanded
+// symbol; the subscribed union can outgrow the configured queue size after
+// construction. Runs under Service.mu like every other router access.
+func (r *router) ensureCapacity(symbols int) {
+	if symbols > r.capacity {
+		r.capacity = symbols
 	}
 }
 
@@ -36,7 +55,10 @@ func (r *router) setGeneration(source c.QuoteSource, generation int) []c.QuoteUp
 	var ready []c.QuoteUpdate
 	for candidate, updates := range r.pending[source] {
 		if candidate == generation {
-			ready = append(ready, updates...)
+			// Deterministic replay order.
+			for _, symbol := range slices.Sorted(maps.Keys(updates)) {
+				ready = append(ready, updates[symbol])
+			}
 		}
 		if candidate <= generation {
 			delete(r.pending[source], candidate)
@@ -50,11 +72,18 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 		generation := r.generations[source]
 		if update.Generation > generation && update.Generation <= nextGen {
 			if r.pending[source] == nil {
-				r.pending[source] = make(map[int][]c.QuoteUpdate)
+				r.pending[source] = make(map[int]map[string]c.QuoteUpdate)
+			}
+			if r.pending[source][update.Generation] == nil {
+				r.pending[source][update.Generation] = make(map[string]c.QuoteUpdate)
 			}
 			pending := r.pending[source][update.Generation]
-			if len(pending) < quoteChanSize {
-				r.pending[source][update.Generation] = append(pending, update.Clone())
+			if existing, coalesce := pending[symbol]; coalesce {
+				pending[symbol] = mergePendingUpdates(existing, update)
+			} else if len(pending) < r.capacity {
+				pending[symbol] = update.Clone()
+			} else {
+				slog.Debug("Pending quote dropped for unseen symbol at capacity", "source", source, "symbol", symbol, "capacity", r.capacity)
 			}
 		}
 		return c.QuoteUpdate{}, false
@@ -91,6 +120,33 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 	r.latest.Store(r.sequence)
 	r.versions[source][symbol] = quoteVersion{generation: update.Generation, revision: update.Revision, sequence: r.sequence}
 	return update, true
+}
+
+// mergePendingUpdates merges two parked future-generation updates for the same
+// symbol. The update with the highest revision owns the price-bearing fields
+// (QuotePrice, QuoteExtended), so a stale burst tick cannot replace a newer
+// pending price while hiding behind its inflated revision; metadata omitted by
+// that update is preserved from the other one.
+func mergePendingUpdates(existing, incoming c.QuoteUpdate) c.QuoteUpdate {
+	price, other := incoming, existing
+	if existing.Revision > incoming.Revision {
+		price, other = existing, incoming
+	}
+	merged := price
+	if merged.QuotePrice == nil {
+		merged.QuotePrice = other.QuotePrice
+	}
+	if merged.Name == "" {
+		merged.Name = other.Name
+	}
+	merged.Fundamental = mergeFundamental(merged.Fundamental, other.Fundamental)
+	if merged.QuoteExtended.MarketCap == 0 {
+		merged.QuoteExtended.MarketCap = other.QuoteExtended.MarketCap
+	}
+	if merged.QuoteExtended.Volume == 0 {
+		merged.QuoteExtended.Volume = other.QuoteExtended.Volume
+	}
+	return merged
 }
 
 func (r *router) prune(union map[string]struct{}) {
