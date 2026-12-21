@@ -918,3 +918,41 @@ func TestCanceledVisibilityResultDoesNotCommitPriority(t *testing.T) {
 		t.Fatalf("canceled visibility committed: %+v", owner)
 	}
 }
+
+// TestSetSymbolsKeepsStreamingWhenSnapshotIsPartial pins P2: one unsupported
+// ticker without a snapshot must not fail the batch nor block the stream for
+// the valid symbols.
+func TestSetSymbolsKeepsStreamingWhenSnapshotIsPartial(t *testing.T) {
+	stamp := time.Date(2026, time.November, 3, 10, 0, 0, 0, time.UTC)
+	snapshotClient := &fakeSnapshotClient{snapshots: snapshotsAt(map[string]float64{"AAPL": 10}, stamp)}
+	factory, getStream := streamFactoryFor(t, nil)
+	feed := newFeedForTest(t, snapshotClient, factory, nil, nil)
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL", "GARBAGE"}, 5); err != nil {
+		t.Fatalf("SetSymbols() error = %v, want partial success", err)
+	}
+	if err := feed.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if client := getStream(); !reflect.DeepEqual(client.currentSymbols(), []string{"AAPL"}) {
+		t.Errorf("acknowledged subscriptions = %v, want [AAPL] only", client.currentSymbols())
+	}
+
+	snapshotClient.setResult(snapshotsAt(map[string]float64{"AAPL": 10, "MSFT": 20}, stamp), nil)
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL", "GARBAGE", "MSFT"}, 6); err != nil {
+		t.Fatalf("SetSymbols(grow) error = %v", err)
+	}
+	client := getStream()
+	if !reflect.DeepEqual(client.subscribed[len(client.subscribed)-1], []string{"MSFT"}) {
+		t.Errorf("stream subscribed %v, want only [MSFT] added", client.subscribed)
+	}
+	if !reflect.DeepEqual(client.currentSymbols(), []string{"AAPL", "MSFT"}) {
+		t.Errorf("acknowledged subscriptions = %v, want [AAPL MSFT]", client.currentSymbols())
+	}
+	quotes, err := feed.Snapshot(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	if len(quotes) != 2 || quotes[0].Symbol != "AAPL" || quotes[1].Symbol != "MSFT" || quotes[1].Generation != 6 {
+		t.Errorf("quotes = %+v, want AAPL and MSFT at generation 6", quotes)
+	}
+}
