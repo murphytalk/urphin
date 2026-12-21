@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	c "github.com/murphytalk/urphin/internal"
+	"github.com/murphytalk/urphin/internal/marketdata/mktfeed"
 )
 
 type quoteVersion struct {
@@ -96,21 +97,38 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 	if current.generation == update.Generation && update.Revision > 0 && current.revision > update.Revision {
 		return c.QuoteUpdate{}, false
 	}
-	if yahoo, ok := r.fundamentals[symbol]; ok {
-		if yahoo.Name != "" && (source != c.QuoteSourceYahoo || update.Name == "") {
-			update.Name = yahoo.Name
+	prevAsset, hadPrev := r.fundamentals[symbol]
+	incomingName := update.Name
+	incomingFund := update.Fundamental
+	if hadPrev {
+		if prevAsset.Name != "" && (source != c.QuoteSourceYahoo || update.Name == "") {
+			update.Name = prevAsset.Name
 		}
-		update.Fundamental = mergeFundamental(update.Fundamental, yahoo.Fundamental)
+		update.Fundamental = mergeFundamental(update.Fundamental, prevAsset.Fundamental)
 		if update.QuoteExtended.MarketCap == 0 {
-			update.QuoteExtended.MarketCap = yahoo.QuoteExtended.MarketCap
+			update.QuoteExtended.MarketCap = prevAsset.QuoteExtended.MarketCap
 		}
 		if update.QuoteExtended.Volume == 0 {
-			update.QuoteExtended.Volume = yahoo.QuoteExtended.Volume
+			update.QuoteExtended.Volume = prevAsset.QuoteExtended.Volume
 		}
 	}
 	if source == c.QuoteSourceYahoo {
+		var prevFund Fundamental
+		if hadPrev {
+			prevFund = fundamentalFromAssetQuote(symbol, prevAsset)
+		}
+		nextFund, classificationChanged := mergeYahooFundamental(prevFund, symbol, incomingName, incomingFund)
+		var storedFund *c.Fundamental
+		if (hadPrev && prevAsset.Fundamental != nil) || incomingFund != nil {
+			storedFund = &nextFund
+		}
 		r.fundamentals[symbol] = c.AssetQuote{
-			Name: update.Name, Fundamental: mergeFundamental(nil, update.Fundamental), QuoteExtended: update.QuoteExtended,
+			Name:          update.Name,
+			Fundamental:   storedFund,
+			QuoteExtended: update.QuoteExtended,
+		}
+		if classificationChanged {
+			slog.Info("Yahoo ticker fundamentals", "symbol", symbol, "sector", nextFund.Sector, "industry", nextFund.Industry)
 		}
 	}
 	if r.versions[source] == nil {
@@ -229,47 +247,6 @@ func (o *Service) handleQuoteTo(source c.QuoteSource, update c.QuoteUpdate, targ
 		return
 	}
 	if source == c.QuoteSourceYahoo {
-		previous := o.fundamentals[symbol]
-		current := previous
-		current.Ticker = symbol
-		classificationChanged := accepted.Name != "" && accepted.Name != current.Name
-		if accepted.Name != "" {
-			current.Name = accepted.Name
-		}
-		if fundamental := accepted.Fundamental; fundamental != nil {
-			if fundamental.Name != "" {
-				classificationChanged = classificationChanged || fundamental.Name != current.Name
-			}
-			if fundamental.Sector != "" {
-				classificationChanged = classificationChanged || fundamental.Sector != current.Sector
-			}
-			if fundamental.Industry != "" {
-				classificationChanged = classificationChanged || fundamental.Industry != current.Industry
-			}
-			if fundamental.Name != "" {
-				current.Name = fundamental.Name
-			}
-			if fundamental.Sector != "" {
-				current.Sector = fundamental.Sector
-			}
-			if fundamental.Industry != "" {
-				current.Industry = fundamental.Industry
-			}
-			if fundamental.FiftyTwoWeekHigh != 0 {
-				current.FiftyTwoWeekHigh = fundamental.FiftyTwoWeekHigh
-			}
-			if fundamental.FiftyTwoWeekLow != 0 {
-				current.FiftyTwoWeekLow = fundamental.FiftyTwoWeekLow
-			}
-		}
-		if current != previous {
-			o.fundamentals[symbol] = current
-		}
-		if classificationChanged {
-			slog.Info("Yahoo ticker fundamentals", "symbol", symbol, "sector", current.Sector, "industry", current.Industry)
-		}
-	}
-	if source == c.QuoteSourceYahoo {
 		if live, covered := o.coveredSymbols[symbol]; covered {
 			enriched := mergeYahooMetadata(live, accepted)
 			if enriched.Name == live.Name && sameFundamental(enriched.Fundamental, live.Fundamental) && enriched.QuoteExtended == live.QuoteExtended {
@@ -278,14 +255,19 @@ func (o *Service) handleQuoteTo(source c.QuoteSource, update c.QuoteUpdate, targ
 			o.coveredSymbols[symbol] = enriched.Clone()
 			accepted = enriched
 		}
-	} else if accepted.QuotePrice != nil && accepted.QuotePrice.Usable(accepted.Class) {
-		if _, demanded := o.routingUnion()[symbol]; demanded {
-			if _, covered := o.coveredSymbols[symbol]; !covered {
-				o.coveredSymbols[symbol] = accepted.Clone()
-				slog.Info("Yahoo quote fallback disabled after live price", "symbol", symbol, "source", source)
-				o.reconcileSymbols()
-			} else {
-				o.coveredSymbols[symbol] = accepted.Clone()
+	} else if targets == nil && accepted.QuotePrice != nil && accepted.QuotePrice.Usable(accepted.Class) {
+		// Cached Snapshot seeds (targets != nil) must never establish live
+		// coverage; only live ticks for actively streamed symbols disable
+		// Yahoo fallback (C1).
+		if o.isSymbolStreamed(source, symbol) {
+			if _, demanded := o.routingUnion()[symbol]; demanded {
+				if _, covered := o.coveredSymbols[symbol]; !covered {
+					o.coveredSymbols[symbol] = accepted.Clone()
+					slog.Info("Yahoo quote fallback disabled after live price", "symbol", symbol, "source", source)
+					o.coverageChanged = true
+				} else {
+					o.coveredSymbols[symbol] = accepted.Clone()
+				}
 			}
 		}
 	}
@@ -374,26 +356,116 @@ func (o *Service) LatestPrice(symbol string) (float64, bool) {
 	return price, ok
 }
 
+func (o *Service) isSymbolStreamed(source c.QuoteSource, symbol string) bool {
+	provider := o.feeds[source]
+	if provider == nil {
+		return false
+	}
+	ss, ok := provider.feed.(mktfeed.StreamSymbols)
+	if !ok {
+		return true
+	}
+	streamed := ss.StreamingSymbols()
+	if streamed == nil {
+		return true
+	}
+	return slices.Contains(streamed, symbol)
+}
+
+func (o *Service) applyStreamedSymbols(source c.QuoteSource, streamed []string) {
+	if streamed == nil {
+		return
+	}
+	active := make(map[string]struct{}, len(streamed))
+	for _, symbol := range streamed {
+		active[symbol] = struct{}{}
+	}
+	for symbol, quote := range o.coveredSymbols {
+		if quote.QuoteSource != source {
+			continue
+		}
+		if _, ok := active[symbol]; !ok {
+			delete(o.coveredSymbols, symbol)
+			o.coverageChanged = true
+			slog.Info("Yahoo quote fallback restored after stream removal", "symbol", symbol, "source", source)
+		}
+	}
+}
+
+func (o *Service) syncStreamedCoverage() {
+	for source, provider := range o.feeds {
+		if ss, ok := provider.feed.(mktfeed.StreamSymbols); ok {
+			o.applyStreamedSymbols(source, ss.StreamingSymbols())
+		}
+	}
+}
+
+func (o *Service) flushCoverageChange() {
+	if !o.coverageChanged {
+		return
+	}
+	o.coverageChanged = false
+	o.reconcileSymbols()
+}
+
+func fundamentalFromAssetQuote(symbol string, quote c.AssetQuote) Fundamental {
+	if quote.Fundamental != nil {
+		fundamental := *quote.Fundamental
+		fundamental.Ticker = symbol
+		return fundamental
+	}
+	return Fundamental{Ticker: symbol, Name: quote.Name}
+}
+
+func mergeYahooFundamental(previous Fundamental, symbol, incomingName string, incoming *c.Fundamental) (Fundamental, bool) {
+	current := previous
+	current.Ticker = symbol
+	classificationChanged := incomingName != "" && incomingName != current.Name
+	if incomingName != "" {
+		current.Name = incomingName
+	}
+	if incoming != nil {
+		if incoming.Name != "" {
+			classificationChanged = classificationChanged || incoming.Name != current.Name
+			current.Name = incoming.Name
+		}
+		if incoming.Sector != "" {
+			classificationChanged = classificationChanged || incoming.Sector != current.Sector
+			current.Sector = incoming.Sector
+		}
+		if incoming.Industry != "" {
+			classificationChanged = classificationChanged || incoming.Industry != current.Industry
+			current.Industry = incoming.Industry
+		}
+		if incoming.FiftyTwoWeekHigh != 0 {
+			current.FiftyTwoWeekHigh = incoming.FiftyTwoWeekHigh
+		}
+		if incoming.FiftyTwoWeekLow != 0 {
+			current.FiftyTwoWeekLow = incoming.FiftyTwoWeekLow
+		}
+	}
+	return current, classificationChanged
+}
+
 // Fundamental returns the latest company metadata for symbol.
 func (o *Service) Fundamental(symbol string) (Fundamental, bool) {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
-	fundamental, ok := o.fundamentals[symbol]
-	return fundamental, ok
+	asset, ok := o.router.fundamentals[symbol]
+	if !ok {
+		return Fundamental{}, false
+	}
+	return fundamentalFromAssetQuote(symbol, asset), true
 }
 
 // Fundamentals returns a snapshot ordered by ticker.
 func (o *Service) Fundamentals() []Fundamental {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
-	tickers := make([]string, 0, len(o.fundamentals))
-	for ticker := range o.fundamentals {
-		tickers = append(tickers, ticker)
-	}
-	slices.Sort(tickers)
+	tickers := slices.Sorted(maps.Keys(o.router.fundamentals))
 	fundamentals := make([]Fundamental, 0, len(tickers))
 	for _, ticker := range tickers {
-		fundamentals = append(fundamentals, o.fundamentals[ticker])
+		fundamentals = append(fundamentals, fundamentalFromAssetQuote(ticker, o.router.fundamentals[ticker]))
 	}
 	return fundamentals
 }

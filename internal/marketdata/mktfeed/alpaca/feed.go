@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpacahq/alpaca-trade-api-go/v3/marketdata"
@@ -77,14 +78,37 @@ type MktDataFeed struct {
 	streamJobs   chan streamJob
 	done         chan struct{}
 	terminal     actor.Result
+	streamed     atomic.Pointer[[]string]
 }
 
 func (m *MktDataFeed) SupportsCurrency(currency string) bool { return currency == "USD" }
 func (*MktDataFeed) SupportFx() bool                         { return false }
 func (*MktDataFeed) SupportIndex() bool                      { return false }
 
+// StreamingSymbols returns the last server-acknowledged active stream set.
+// nil means no stream reconcile has reported yet; a non-nil empty slice means
+// no symbols are actively streamed.
+func (m *MktDataFeed) StreamingSymbols() []string {
+	ptr := m.streamed.Load()
+	if ptr == nil {
+		return nil
+	}
+	return slices.Clone(*ptr)
+}
+
+func (m *MktDataFeed) publishStreamed(symbols []string) {
+	var copySlice []string
+	if len(symbols) > 0 {
+		copySlice = slices.Clone(symbols)
+	} else {
+		copySlice = []string{}
+	}
+	m.streamed.Store(&copySlice)
+}
+
 var _ mktfeed.MktDataFeed = (*MktDataFeed)(nil)
 var _ mktfeed.VisibilityFeed = (*MktDataFeed)(nil)
+var _ mktfeed.StreamSymbols = (*MktDataFeed)(nil)
 
 func NewMktDataFeed(config Config) (*MktDataFeed, error) {
 	if config.Credentials.Key == "" || config.Credentials.Secret == "" {
@@ -263,6 +287,7 @@ func (m *MktDataFeed) run() {
 		streamable: make(map[string]struct{}),
 	}
 	terminal, stopCommands, pendingCommands := owner.loop()
+	m.publishStreamed([]string{})
 	m.cancel()
 	m.outbound.Close()
 	workersDone := make(chan struct{})
@@ -609,6 +634,7 @@ func (o *feedOwner) handleEvent(event feedEvent) *actor.Result {
 		slog.Warn("Disconnected from Alpaca market-data stream; SDK will reconnect")
 	case eventStreamTerminated:
 		err := fmt.Errorf("Alpaca quote stream terminated: %w", event.err)
+		o.feed.publishStreamed([]string{})
 		o.reportError(err)
 		o.lifecycle = feedTerminal
 		return &actor.Result{Kind: actor.Stop, Generation: o.version, Err: err}
@@ -752,6 +778,7 @@ func (o *feedOwner) handleStreamResult(event feedEvent) {
 // becomes the live-quote template, so ticks keep flowing after a canceled or
 // partially failed reconcile (C6).
 func (o *feedOwner) adoptStreamApplied(mutation *feedMutation, applied []string) {
+	o.feed.publishStreamed(applied)
 	for _, symbol := range applied {
 		if !contains(o.symbols, symbol) {
 			o.symbols = append(o.symbols, symbol)

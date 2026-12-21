@@ -385,10 +385,7 @@ func TestYahooFallbackAcceptanceScenario(t *testing.T) {
 	defer equities.Close()
 	postEquity := func(source c.QuoteSource, symbol string, price float64) {
 		t.Helper()
-		update := c.NewQuoteUpdate(c.AssetQuote{Symbol: symbol, Class: c.AssetClassStock, QuoteSource: source, QuotePrice: c.QuotePrice{Price: price}}, 0, 0)
-		service.mu.Lock()
-		service.handleQuote(source, update)
-		service.mu.Unlock()
+		service.routeQuote(source, c.AssetQuote{Symbol: symbol, Class: c.AssetClassStock, QuoteSource: source, QuotePrice: c.QuotePrice{Price: price}})
 	}
 	postEquity(c.QuoteSourceYahoo, "AAPL", 90)
 	wantQuote(t, equities.Updates(), c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceYahoo, QuotePrice: c.QuotePrice{Price: 90}})
@@ -432,9 +429,7 @@ func TestYahooPeriodicWorkerConvergesAfterBlockedHandoffs(t *testing.T) {
 	yahoo.blockNext = true
 	yahoo.mu.Unlock()
 	post := func(symbol string, price float64) {
-		service.mu.Lock()
-		service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{Symbol: symbol, Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: price}}, 0, 0))
-		service.mu.Unlock()
+		service.routeQuote(c.QuoteSourceAlpaca, c.AssetQuote{Symbol: symbol, Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: price}})
 	}
 	post("AAPL", 100)
 	select {
@@ -472,12 +467,10 @@ func TestYahooPeriodicWorkerRetriesAndIgnoresDuplicateHandoffs(t *testing.T) {
 	yahoo.mu.Unlock()
 
 	post := func(price float64) {
-		service.mu.Lock()
-		service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{
+		service.routeQuote(c.QuoteSourceAlpaca, c.AssetQuote{
 			Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca,
 			QuotePrice: c.QuotePrice{Price: price},
-		}, 0, 0))
-		service.mu.Unlock()
+		})
 	}
 	post(100)
 	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
@@ -1975,5 +1968,194 @@ func TestFullFxQueueDoesNotStallLockedOperations(t *testing.T) {
 	<-done
 	if subscribeErr != nil {
 		t.Fatalf("SubscribeWithVisibility error = %v", subscribeErr)
+	}
+}
+
+type testStreamingFeed struct {
+	testMktDataFeed
+	mu       sync.RWMutex
+	streamed []string
+}
+
+func (f *testStreamingFeed) StreamingSymbols() []string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.streamed == nil {
+		return nil
+	}
+	return slices.Clone(f.streamed)
+}
+
+func (f *testStreamingFeed) setStreamed(symbols []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if symbols == nil {
+		f.streamed = nil
+		return
+	}
+	f.streamed = slices.Clone(symbols)
+}
+
+// TestSnapshotSeedDoesNotEstablishCoverage pins C1: cached Snapshot seeds
+// deliver the initial quote to subscribers but must not disable Yahoo polling
+// until a live tick arrives for an actively streamed symbol.
+func TestSnapshotSeedDoesNotEstablishCoverage(t *testing.T) {
+	yahoo := &testPeriodicFeed{}
+	alpaca := &testStreamingFeed{}
+	alpaca.setStreamed([]string{"AAPL"})
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{
+		c.QuoteSourceYahoo:  yahoo,
+		c.QuoteSourceAlpaca: alpaca,
+	})
+	sub, err := service.Service.Subscribe([]string{"AAPL", "MSFT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool { return !status.Pending })
+
+	service.mu.Lock()
+	targets := service.captureSeedTargets(c.QuoteSourceAlpaca, sub)
+	seedAAPL := c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 100}}, 0, 0)
+	seedMSFT := c.NewQuoteUpdate(c.AssetQuote{Symbol: "MSFT", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 200}}, 0, 0)
+	service.handleQuoteTo(c.QuoteSourceAlpaca, seedAAPL, targets)
+	service.handleQuoteTo(c.QuoteSourceAlpaca, seedMSFT, targets)
+	service.flushCoverageChange()
+	coveredAfterSeed := len(service.coveredSymbols)
+	service.mu.Unlock()
+	if coveredAfterSeed != 0 {
+		t.Fatalf("coveredSymbols after Snapshot seed = %d, want 0", coveredAfterSeed)
+	}
+	if got := yahoo.appliedPeriodicSymbols(); !slices.Equal(got, []string{"AAPL", "MSFT"}) {
+		t.Fatalf("Yahoo periodic after seed = %v, want [AAPL MSFT]", got)
+	}
+
+	// A live tick for MSFT (not in streamed) still must not establish coverage.
+	service.routeQuote(c.QuoteSourceAlpaca, c.AssetQuote{Symbol: "MSFT", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 201}})
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool { return !status.Pending })
+	if got := yahoo.appliedPeriodicSymbols(); !slices.Equal(got, []string{"AAPL", "MSFT"}) {
+		t.Fatalf("Yahoo periodic after overflow live tick = %v, want [AAPL MSFT]", got)
+	}
+
+	// A live tick for AAPL (actively streamed) disables Yahoo fallback for AAPL only.
+	service.routeQuote(c.QuoteSourceAlpaca, c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 101}})
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && slices.Equal(yahoo.appliedPeriodicSymbols(), []string{"MSFT"})
+	})
+}
+
+// TestStreamEvictionAndTerminationRestoreYahooFallback pins C1: when a
+// streaming feed evicts a symbol or terminates, Yahoo periodic polling
+// resumes for the released symbol(s).
+func TestStreamEvictionAndTerminationRestoreYahooFallback(t *testing.T) {
+	yahoo := &testPeriodicFeed{}
+	alpaca := &testStreamingFeed{}
+	alpaca.setStreamed([]string{"AAPL", "MSFT"})
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{
+		c.QuoteSourceYahoo:  yahoo,
+		c.QuoteSourceAlpaca: alpaca,
+	})
+	sub, err := service.Service.Subscribe([]string{"AAPL", "MSFT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	service.routeQuote(c.QuoteSourceAlpaca, c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 100}})
+	service.routeQuote(c.QuoteSourceAlpaca, c.AssetQuote{Symbol: "MSFT", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 200}})
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && len(yahoo.appliedPeriodicSymbols()) == 0
+	})
+
+	// Simulate visibility eviction removing MSFT via providerEvent.streamed.
+	alpaca.setStreamed([]string{"AAPL"})
+	service.mu.Lock()
+	service.handleProviderEvent(providerEvent{source: c.QuoteSourceAlpaca, streamed: []string{"AAPL"}})
+	service.mu.Unlock()
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && slices.Equal(yahoo.appliedPeriodicSymbols(), []string{"MSFT"})
+	})
+
+	// Simulate asynchronous stream termination (empty non-nil streamed + chanError).
+	alpaca.setStreamed([]string{})
+	service.chanError <- errors.New("stream terminated")
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && slices.Equal(yahoo.appliedPeriodicSymbols(), []string{"AAPL", "MSFT"})
+	})
+}
+
+// TestLiveCoverageBatchReconcilesOnce verifies that multiple first-live ticks
+// processed before flushCoverageChange coalesce into one Yahoo reconciliation.
+func TestLiveCoverageBatchReconcilesOnce(t *testing.T) {
+	yahoo := &testPeriodicFeed{}
+	alpaca := &testMktDataFeed{}
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{
+		c.QuoteSourceYahoo:  yahoo,
+		c.QuoteSourceAlpaca: alpaca,
+	})
+	sub, err := service.Service.Subscribe([]string{"AAPL", "MSFT", "NVDA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && slices.Equal(yahoo.appliedPeriodicSymbols(), []string{"AAPL", "MSFT", "NVDA"})
+	})
+	before := yahoo.periodicCallCount()
+
+	service.mu.Lock()
+	service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 100}}, 0, 0))
+	service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{Symbol: "MSFT", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 200}}, 0, 0))
+	service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{Symbol: "NVDA", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 300}}, 0, 0))
+	service.flushCoverageChange()
+	service.mu.Unlock()
+
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && len(yahoo.appliedPeriodicSymbols()) == 0
+	})
+	if got := yahoo.periodicCallCount() - before; got != 1 {
+		t.Fatalf("periodic reconciliations for 3-symbol coverage batch = %d, want 1", got)
+	}
+}
+
+// TestFundamentalsDerivedFromRouter verifies Service.Fundamental(s) reads from
+// router.fundamentals and pruning clears removed symbols from the single store.
+func TestFundamentalsDerivedFromRouter(t *testing.T) {
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceYahoo: &testMktDataFeed{}})
+	sub, err := service.Service.Subscribe([]string{"AAPL", "MSFT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.routeQuote(c.QuoteSourceYahoo, c.AssetQuote{
+		Symbol:      "AAPL",
+		Name:        "Apple",
+		Class:       c.AssetClassStock,
+		QuoteSource: c.QuoteSourceYahoo,
+		QuotePrice:  c.QuotePrice{Price: 150},
+		Fundamental: &c.Fundamental{Ticker: "AAPL", Name: "Apple Inc.", Sector: "Technology", Industry: "Consumer Electronics", FiftyTwoWeekHigh: 200, FiftyTwoWeekLow: 120},
+	})
+	service.routeQuote(c.QuoteSourceYahoo, c.AssetQuote{
+		Symbol:      "MSFT",
+		Name:        "Microsoft",
+		Class:       c.AssetClassStock,
+		QuoteSource: c.QuoteSourceYahoo,
+		QuotePrice:  c.QuotePrice{Price: 400},
+	})
+	gotAAPL, ok := service.Fundamental("AAPL")
+	if !ok || gotAAPL.Ticker != "AAPL" || gotAAPL.Name != "Apple Inc." || gotAAPL.Sector != "Technology" || gotAAPL.FiftyTwoWeekHigh != 200 {
+		t.Fatalf("Fundamental(AAPL) = %+v, ok=%t", gotAAPL, ok)
+	}
+	all := service.Fundamentals()
+	if len(all) != 2 || all[0].Ticker != "AAPL" || all[1].Ticker != "MSFT" || all[1].Name != "Microsoft" {
+		t.Fatalf("Fundamentals() = %+v, want [AAPL, MSFT]", all)
+	}
+	sub.Close()
+	service.mu.Lock()
+	service.router.prune(service.routingUnion())
+	service.mu.Unlock()
+	if _, ok := service.Fundamental("AAPL"); ok {
+		t.Fatal("Fundamental(AAPL) survived prune after unsubscribe")
+	}
+	if got := service.Fundamentals(); len(got) != 0 {
+		t.Fatalf("Fundamentals() after prune = %+v, want empty", got)
 	}
 }

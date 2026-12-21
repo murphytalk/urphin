@@ -36,6 +36,14 @@ type PeriodicFeed interface {
 	SetPeriodicSymbols(context.Context, []string) error
 }
 
+// StreamSymbols reports a streaming feed's server-acknowledged active symbol
+// set so coverage can be released when capacity overflow, visibility eviction,
+// or stream termination removes symbols. A nil slice means membership is
+// unknown; a non-nil empty slice releases all coverage for the source.
+type StreamSymbols interface {
+	StreamingSymbols() []string
+}
+
 // Capability is optional; feeds without it retain unrestricted routing for ordinary symbols.
 type Capability interface {
 	SupportsCurrency(string) bool
