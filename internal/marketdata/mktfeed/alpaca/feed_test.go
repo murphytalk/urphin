@@ -936,7 +936,7 @@ func TestCanceledReconcileAdoptsAppliedStreamState(t *testing.T) {
 	}
 	updates := make(chan c.QuoteUpdate, 2)
 	owner := feedOwner{
-		feed: &MktDataFeed{outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](updates, nil)},
+		feed:      &MktDataFeed{outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](updates, nil)},
 		lifecycle: feedStarted, symbols: []string{"MSFT"}, version: 5,
 		quotes: map[string]quoteEntry{"MSFT": {quote: c.AssetQuote{Symbol: "MSFT", QuoteSource: c.QuoteSourceAlpaca}}},
 		active: &feedMutation{command: command, operationID: 3, kind: mutationSetSymbols, stage: mutationReconcile,
