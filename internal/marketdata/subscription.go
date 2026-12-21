@@ -232,6 +232,7 @@ func (m *Service) reconcileSymbolsFor(sub *Subscription) {
 // reconcileProviders runs with service.mu held. Starting a provider seeds all
 // subscribers. Later subscription changes seed only the new subscription.
 func (m *Service) reconcileProviders(sources []c.QuoteSource, sub *Subscription, start bool) {
+	m.reconcileCalls++
 	symbols, visible := cloneSymbols(m.symbolUnion()), m.visibleUnion()
 	m.router.ensureCapacity(len(symbols))
 	for _, source := range sources {

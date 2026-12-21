@@ -143,6 +143,8 @@ type Service struct {
 	prices          map[string]float64
 	coveredSymbols  map[string]c.QuoteUpdate
 	coverageChanged bool
+	coverageSignal  chan struct{}
+	reconcileCalls  int
 	registry
 	results  chan providerEvent
 	prune    chan struct{}
@@ -191,6 +193,7 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 		feeds:          make(map[c.QuoteSource]*providerRuntime),
 		prices:         make(map[string]float64),
 		coveredSymbols: make(map[string]c.QuoteUpdate),
+		coverageSignal: make(chan struct{}, 1),
 		factories:      MktFeedFactoryMap{c.QuoteSourceAlpaca: alpacaFactory},
 		router:         newRouter(quoteQueueSize),
 		chanError:      make(chan error, errChanSize), chanQuotes: make(chan c.QuoteUpdate, quoteQueueSize),
@@ -342,6 +345,18 @@ func (o *Service) run() {
 		case update := <-o.chanQuotes:
 			o.mu.Lock()
 			o.handleQuote(update.QuoteSource, update)
+			for range len(o.chanQuotes) {
+				select {
+				case next := <-o.chanQuotes:
+					o.handleQuote(next.QuoteSource, next)
+				default:
+				}
+			}
+			o.flushCoverageChange()
+			o.mu.Unlock()
+		case <-o.coverageSignal:
+			o.mu.Lock()
+			o.syncStreamedCoverage()
 			o.flushCoverageChange()
 			o.mu.Unlock()
 		case rates := <-o.chanRates:
@@ -360,12 +375,22 @@ func (o *Service) run() {
 	}
 }
 
+func (o *Service) notifyCoverageChanged() {
+	select {
+	case o.coverageSignal <- struct{}{}:
+	default:
+	}
+}
+
 func (o *Service) addProvider(source c.QuoteSource, feed mktfeed.MktDataFeed) {
 	provider := &providerRuntime{
 		feed: feed, kick: make(chan struct{}, 1),
 	}
 	o.feeds[source] = provider
 	feed.SetQuoteUpdates(o.chanQuotes)
+	if notifier, ok := feed.(mktfeed.StreamCoverageNotifier); ok {
+		notifier.SetCoverageChanged(o.notifyCoverageChanged)
+	}
 	o.workers.Add(1)
 	go o.runProvider(source, provider)
 }

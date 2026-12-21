@@ -548,11 +548,9 @@ func TestConfiguredIndexesRouteByCapability(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer sub.Close()
-				service.mu.Lock()
-				service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{
+				service.routeQuote(c.QuoteSourceAlpaca, c.AssetQuote{
 					Symbol: "^GSPC", Class: c.AssetClassStock, QuotePrice: c.QuotePrice{Price: 5000},
-				}, 0, 0))
-				service.mu.Unlock()
+				})
 				awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
 					return !status.Pending && slices.Equal(status.AppliedSymbols, []string{"^DJI"})
 				})
@@ -1991,28 +1989,35 @@ func TestFullFxQueueDoesNotStallLockedOperations(t *testing.T) {
 
 type testStreamingFeed struct {
 	testMktDataFeed
-	mu       sync.RWMutex
-	streamed []string
+	streamed     mktfeed.StreamTracker
+	onSetVisible func([]string)
 }
 
-func (f *testStreamingFeed) StreamingSymbols() []string {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	if f.streamed == nil {
-		return nil
+func (f *testStreamingFeed) StreamingSymbols() []string { return f.streamed.StreamingSymbols() }
+
+func (f *testStreamingFeed) SetVisibleSymbols(_ context.Context, visible []string) error {
+	if f.onSetVisible != nil {
+		f.onSetVisible(visible)
 	}
-	return slices.Clone(f.streamed)
+	return nil
 }
 
 func (f *testStreamingFeed) setStreamed(symbols []string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if symbols == nil {
-		f.streamed = nil
-		return
-	}
-	f.streamed = slices.Clone(symbols)
+	f.streamed.Publish(symbols)
 }
+
+var _ mktfeed.VisibilityFeed = (*testStreamingFeed)(nil)
+var _ mktfeed.StreamSymbols = (*testStreamingFeed)(nil)
+
+type testNotifyingStreamingFeed struct {
+	testStreamingFeed
+}
+
+func (f *testNotifyingStreamingFeed) SetCoverageChanged(notify func()) {
+	f.streamed.SetCoverageChanged(notify)
+}
+
+var _ mktfeed.StreamCoverageNotifier = (*testNotifyingStreamingFeed)(nil)
 
 // TestSnapshotSeedDoesNotEstablishCoverage pins C1: cached Snapshot seeds
 // deliver the initial quote to subscribers but must not disable Yahoo polling
@@ -2084,11 +2089,14 @@ func TestStreamEvictionAndTerminationRestoreYahooFallback(t *testing.T) {
 		return !status.Pending && len(yahoo.appliedPeriodicSymbols()) == 0
 	})
 
-	// Simulate visibility eviction removing MSFT via providerEvent.streamed.
-	alpaca.setStreamed([]string{"AAPL"})
-	service.mu.Lock()
-	service.handleProviderEvent(providerEvent{source: c.QuoteSourceAlpaca, streamed: []string{"AAPL"}})
-	service.mu.Unlock()
+	// Drive visibility eviction through Subscription.SetVisibleSymbols ->
+	// runProvider -> event.streamed = ss.StreamingSymbols().
+	alpaca.onSetVisible = func(visible []string) {
+		alpaca.setStreamed(visible)
+	}
+	if err := sub.SetVisibleSymbols([]string{"AAPL"}); err != nil {
+		t.Fatal(err)
+	}
 	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
 		return !status.Pending && slices.Equal(yahoo.appliedPeriodicSymbols(), []string{"MSFT"})
 	})
@@ -2101,8 +2109,36 @@ func TestStreamEvictionAndTerminationRestoreYahooFallback(t *testing.T) {
 	})
 }
 
+// TestStreamTerminationRestoresYahooFallbackWhenErrorChannelFull verifies that
+// StreamCoverageNotifier wakes Service even when chanError carries no wakeup.
+func TestStreamTerminationRestoresYahooFallbackWhenErrorChannelFull(t *testing.T) {
+	yahoo := &testPeriodicFeed{}
+	alpaca := &testNotifyingStreamingFeed{}
+	alpaca.setStreamed([]string{"AAPL"})
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{
+		c.QuoteSourceYahoo:  yahoo,
+		c.QuoteSourceAlpaca: alpaca,
+	})
+	sub, err := service.Service.Subscribe([]string{"AAPL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	service.routeQuote(c.QuoteSourceAlpaca, c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 100}})
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && len(yahoo.appliedPeriodicSymbols()) == 0
+	})
+
+	// Clear active stream without sending on chanError (models a dropped
+	// termination error when chanError is full).
+	alpaca.setStreamed([]string{})
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && slices.Equal(yahoo.appliedPeriodicSymbols(), []string{"AAPL"})
+	})
+}
+
 // TestLiveCoverageBatchReconcilesOnce verifies that multiple first-live ticks
-// processed before flushCoverageChange coalesce into one Yahoo reconciliation.
+// processed before flushCoverageChange coalesce into one Service reconciliation.
 func TestLiveCoverageBatchReconcilesOnce(t *testing.T) {
 	yahoo := &testPeriodicFeed{}
 	alpaca := &testMktDataFeed{}
@@ -2118,20 +2154,69 @@ func TestLiveCoverageBatchReconcilesOnce(t *testing.T) {
 	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
 		return !status.Pending && slices.Equal(yahoo.appliedPeriodicSymbols(), []string{"AAPL", "MSFT", "NVDA"})
 	})
-	before := yahoo.periodicCallCount()
-
 	service.mu.Lock()
+	before := service.reconcileCalls
 	service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 100}}, 0, 0))
 	service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{Symbol: "MSFT", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 200}}, 0, 0))
 	service.handleQuote(c.QuoteSourceAlpaca, c.NewQuoteUpdate(c.AssetQuote{Symbol: "NVDA", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 300}}, 0, 0))
 	service.flushCoverageChange()
+	gotReconciles := service.reconcileCalls - before
 	service.mu.Unlock()
 
+	if gotReconciles != 1 {
+		t.Fatalf("reconcileCalls for 3-symbol coverage batch = %d, want 1", gotReconciles)
+	}
 	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
 		return !status.Pending && len(yahoo.appliedPeriodicSymbols()) == 0
 	})
-	if got := yahoo.periodicCallCount() - before; got != 1 {
-		t.Fatalf("periodic reconciliations for 3-symbol coverage batch = %d, want 1", got)
+}
+
+// TestYahooNameOnlyUpdateMatchesDeliveredFundamental verifies router.accept
+// derives both stored and delivered Yahoo fundamentals from one merge helper.
+func TestYahooNameOnlyUpdateMatchesDeliveredFundamental(t *testing.T) {
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceYahoo: &testMktDataFeed{}})
+	sub, err := service.Service.Subscribe([]string{"AAPL", "MSFT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+
+	service.routeQuote(c.QuoteSourceYahoo, c.AssetQuote{
+		Symbol:      "AAPL",
+		Name:        "Apple",
+		Class:       c.AssetClassStock,
+		QuoteSource: c.QuoteSourceYahoo,
+		QuotePrice:  c.QuotePrice{Price: 150},
+		Fundamental: &c.Fundamental{Name: "Apple", Sector: "Tech"},
+	})
+	<-sub.Updates()
+
+	service.routeQuote(c.QuoteSourceYahoo, c.AssetQuote{
+		Symbol:      "AAPL",
+		Name:        "Apple Inc.",
+		Class:       c.AssetClassStock,
+		QuoteSource: c.QuoteSourceYahoo,
+		QuotePrice:  c.QuotePrice{Price: 151},
+	})
+	delivered := <-sub.Updates()
+	if delivered.Fundamental == nil || delivered.Fundamental.Name != "Apple Inc." || delivered.Fundamental.Sector != "Tech" {
+		t.Fatalf("delivered Fundamental = %+v, want Name='Apple Inc.' Sector='Tech'", delivered.Fundamental)
+	}
+	stored, ok := service.Fundamental("AAPL")
+	if !ok || stored.Name != "Apple Inc." || stored.Sector != "Tech" {
+		t.Fatalf("stored Fundamental = %+v (ok=%t), want Name='Apple Inc.' Sector='Tech'", stored, ok)
+	}
+
+	service.routeQuote(c.QuoteSourceYahoo, c.AssetQuote{
+		Symbol:      "MSFT",
+		Name:        "Microsoft",
+		Class:       c.AssetClassStock,
+		QuoteSource: c.QuoteSourceYahoo,
+		QuotePrice:  c.QuotePrice{Price: 400},
+	})
+	msft := <-sub.Updates()
+	if msft.Fundamental != nil {
+		t.Fatalf("MSFT without fundamental data delivered %+v, want nil", msft.Fundamental)
 	}
 }
 
