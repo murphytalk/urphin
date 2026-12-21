@@ -29,6 +29,7 @@ type providerEvent struct {
 	startup    bool
 	quotes     []c.QuoteUpdate
 	seeds      []seedTarget
+	streamed   []string
 	stage      string
 	err        error
 }
@@ -193,6 +194,9 @@ func (o *Service) runProvider(source c.QuoteSource, p *providerRuntime) {
 			}
 			backoff := p.backoff
 			p.mu.Unlock()
+			if ss, ok := p.feed.(mktfeed.StreamSymbols); ok {
+				event.streamed = ss.StreamingSymbols()
+			}
 			select {
 			case o.results <- event:
 			case <-ctx.Done():
@@ -229,7 +233,16 @@ func (o *Service) providerSupports(source c.QuoteSource, symbol string) bool {
 	if _, index := o.indexSet[symbol]; index {
 		return ok && capability.SupportIndex()
 	}
-	return !ok || capability.SupportsCurrency(mktfeed.TickerCurrency(symbol))
+	if !ok {
+		return true
+	}
+	switch mktfeed.ClassifySymbol(symbol) {
+	case mktfeed.SymbolFx, mktfeed.SymbolIndex, mktfeed.SymbolCrypto, mktfeed.SymbolFuture:
+		// Unconfigured FX pairs, watchlist indexes, crypto and futures
+		// stay Yahoo-only (P2); foreign listings still route by currency.
+		return false
+	}
+	return capability.SupportsCurrency(mktfeed.TickerCurrency(symbol))
 }
 
 func (o *Service) providerSymbols(source c.QuoteSource, symbols []string) []string {
@@ -262,6 +275,9 @@ func (o *Service) handleProviderEvent(event providerEvent) {
 			o.handleQuote(event.source, update)
 		}
 	}
+	if event.streamed != nil {
+		o.applyStreamedSymbols(event.source, event.streamed)
+	}
 	if event.err != nil {
 		if event.startup && o.state == lifecycleStarting && o.startingFeeds[event.source] {
 			o.startErrors = append(o.startErrors, fmt.Errorf("%s %s market-data feed: %w", event.stage, event.source, event.err))
@@ -273,6 +289,7 @@ func (o *Service) handleProviderEvent(event providerEvent) {
 			o.handleQuoteTo(event.source, quote, event.seeds)
 		}
 	}
+	o.flushCoverageChange()
 	if event.startup && o.state == lifecycleStarting && o.startingFeeds[event.source] {
 		delete(o.startingFeeds, event.source)
 		o.completeStart()
