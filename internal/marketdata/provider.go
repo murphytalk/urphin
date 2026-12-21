@@ -229,7 +229,16 @@ func (o *Service) providerSupports(source c.QuoteSource, symbol string) bool {
 	if _, index := o.indexSet[symbol]; index {
 		return ok && capability.SupportIndex()
 	}
-	return !ok || capability.SupportsCurrency(mktfeed.TickerCurrency(symbol))
+	if !ok {
+		return true
+	}
+	switch mktfeed.ClassifySymbol(symbol) {
+	case mktfeed.SymbolFx, mktfeed.SymbolIndex, mktfeed.SymbolCrypto, mktfeed.SymbolFuture:
+		// Unconfigured FX pairs, watchlist indexes, crypto and futures
+		// stay Yahoo-only (P2); foreign listings still route by currency.
+		return false
+	}
+	return capability.SupportsCurrency(mktfeed.TickerCurrency(symbol))
 }
 
 func (o *Service) providerSymbols(source c.QuoteSource, symbols []string) []string {

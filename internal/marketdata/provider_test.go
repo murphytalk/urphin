@@ -134,3 +134,66 @@ func TestStartupSendsOneOrderedPeriodicSetWithoutFXPairs(t *testing.T) {
 		t.Fatalf("startup polling requests = %d, symbols = %v", yahoo.periodicCalls, yahoo.periodic)
 	}
 }
+
+// TestProviderSupportsRoutesByClass pins the Step 4 routing matrix: US
+// equities (including share classes) reach stock feeds; crypto, futures,
+// watchlist indexes and FX stay Yahoo-only.
+func TestProviderSupportsRoutesByClass(t *testing.T) {
+	alpaca := &currencyLimitedFeed{currencies: map[string]bool{"USD": true}}
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{
+		c.QuoteSourceYahoo:  &testMktDataFeed{},
+		c.QuoteSourceAlpaca: alpaca,
+	})
+	for symbol, want := range map[string]bool{
+		"AAPL":       true,
+		"BRK.B":      true,
+		"BF.B":       true,
+		"BTC-USD":    false,
+		"ES=F":       false,
+		"^VIX":       false,
+		"^GSPC":      false,
+		"0700.HK":    false,
+		"UNKNOWN.QQ": false,
+		"EURUSD=X":   false,
+	} {
+		if got := service.providerSupports(c.QuoteSourceAlpaca, symbol); got != want {
+			t.Errorf("providerSupports(alpaca, %q) = %t, want %t", symbol, got, want)
+		}
+		if !service.providerSupports(c.QuoteSourceYahoo, symbol) {
+			t.Errorf("providerSupports(yahoo, %q) = false, want true", symbol)
+		}
+	}
+	service.indexSet["^VIX"] = struct{}{}
+	service.fxPairSet["EURUSD"] = struct{}{}
+	if service.providerSupports(c.QuoteSourceAlpaca, "^VIX") {
+		t.Error("configured index routed to Alpaca")
+	}
+	if service.providerSupports(c.QuoteSourceAlpaca, "EURUSD") {
+		t.Error("configured FX pair routed to Alpaca")
+	}
+
+	longport := &currencyLimitedFeed{currencies: map[string]bool{"USD": true, "HKD": true}}
+	fxFeed := &fxCapableFeed{}
+	indexFeed := &indexCapableFeed{}
+	service.feeds[c.QuoteSource("longport")] = &providerRuntime{feed: longport, kick: make(chan struct{}, 1)}
+	service.feeds[c.QuoteSource("fx")] = &providerRuntime{feed: fxFeed, kick: make(chan struct{}, 1)}
+	service.feeds[c.QuoteSource("index")] = &providerRuntime{feed: indexFeed, kick: make(chan struct{}, 1)}
+	if !service.providerSupports("longport", "0700.HK") {
+		t.Error("HKD-capable feed should keep taking foreign listings via currency")
+	}
+	if !service.providerSupports("fx", "EURUSD") {
+		t.Error("FX-capable feed should take configured FX pairs")
+	}
+	if !service.providerSupports("index", "^VIX") {
+		t.Error("index-capable feed should take configured indexes")
+	}
+
+	noCapability := &testMktDataFeed{}
+	service.feeds[c.QuoteSource("plain")] = &providerRuntime{feed: noCapability, kick: make(chan struct{}, 1)}
+	if !service.providerSupports("plain", "AAPL") {
+		t.Error("feed without Capability should keep unrestricted equity routing")
+	}
+	if service.providerSupports("plain", "EURUSD") || service.providerSupports("plain", "^VIX") {
+		t.Error("feed without Capability must not take FX pairs or indexes")
+	}
+}
