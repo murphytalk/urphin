@@ -1151,18 +1151,43 @@ func TestQuoteFanoutUsesIndependentPricesForEveryPublication(t *testing.T) {
 	}
 }
 
+// newTestSubscription wires a subscription-shaped coalescing mailbox without a service.
+func newTestSubscription(t testing.TB, updates chan c.QuoteUpdate, members map[string]struct{}) *Subscription {
+	sub := &Subscription{symbols: members, updates: updates,
+		outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](updates, mergeCoalescedQuoteUpdates)}
+	t.Cleanup(sub.outbound.Close)
+	return sub
+}
+
+// awaitUpates drains the mailbox pump's output until quiet, returning what arrived.
+func awaitUpdates(t testing.TB, updates chan c.QuoteUpdate, quiet time.Duration) []c.QuoteUpdate {
+	t.Helper()
+	var received []c.QuoteUpdate
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		select {
+		case quote := <-updates:
+			received = append(received, quote)
+			deadline = time.Now().Add(2 * time.Second)
+		case <-time.After(quiet):
+			return received
+		case <-time.After(time.Until(deadline)):
+			t.Fatalf("mailbox pump never went quiet; received %d updates", len(received))
+		}
+	}
+}
+
 func TestCoalescedQuoteDeliveryRetainsPublisherOwnership(t *testing.T) {
 	updates := make(chan c.QuoteUpdate, 1)
-	sentinel := c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 1}}, 0, 0)
-	updates <- sentinel
 	owned := c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 2}}, 0, 0)
 	price := owned.QuotePrice
-	deliverQuote(&Subscription{updates: updates}, owned, map[string]struct{}{"AAPL": {}})
+	deliverQuote(newTestSubscription(t, updates, map[string]struct{}{"AAPL": {}}), owned, map[string]struct{}{"AAPL": {}})
 	if owned.QuotePrice != price || owned.QuotePrice.Price != 2 {
 		t.Fatal("coalescing changed publisher-owned object")
 	}
-	if got := <-updates; got.QuotePrice == nil || got.QuotePrice.Price != 2 || got.QuotePrice == price {
-		t.Fatal("full subscriber channel did not retain an owned copy of the latest quote")
+	received := awaitUpdates(t, updates, 20*time.Millisecond)
+	if len(received) != 1 || received[0].QuotePrice == nil || received[0].QuotePrice.Price != 2 || received[0].QuotePrice == price {
+		t.Fatalf("subscriber received %d quotes, want one owned copy of the latest quote", len(received))
 	}
 }
 
@@ -1653,15 +1678,14 @@ func TestLargeSubscriptionRetainsEveryInitialQuote(t *testing.T) {
 
 func TestFullSubscriptionQueueKeepsLatestQuoteForEverySymbol(t *testing.T) {
 	members := map[string]struct{}{"A": {}, "B": {}, "C": {}}
-	sub := &Subscription{updates: make(chan c.QuoteUpdate, len(members))}
+	sub := newTestSubscription(t, make(chan c.QuoteUpdate, len(members)), members)
 	for _, symbol := range []string{"A", "B", "C", "A", "A", "B", "C"} {
 		deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: symbol, Name: symbol, QuotePrice: c.QuotePrice{Price: float64(symbol[0])}}, 0, 0), members)
 	}
 	latest := c.NewQuoteUpdate(c.AssetQuote{Symbol: "A", Name: "Latest A", QuotePrice: c.QuotePrice{Price: 999}}, 0, 0)
 	deliverQuote(sub, latest, members)
 	seen := make(map[string]c.QuoteUpdate)
-	for len(sub.updates) > 0 {
-		quote := <-sub.updates
+	for _, quote := range awaitUpdates(t, sub.updates, 20*time.Millisecond) {
 		seen[quote.Symbol] = quote
 	}
 	if len(seen) != 3 || seen["A"].Name != "Latest A" || seen["A"].QuotePrice.Price != 999 {
@@ -1675,12 +1699,159 @@ func TestFullSubscriptionQueueKeepsLatestQuoteForEverySymbol(t *testing.T) {
 
 func TestFullSubscriptionQueuePreservesPriceWithNewMetadata(t *testing.T) {
 	members := map[string]struct{}{"AAPL": {}}
-	sub := &Subscription{updates: make(chan c.QuoteUpdate, 1)}
+	sub := newTestSubscription(t, make(chan c.QuoteUpdate, 1), members)
 	deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 100}}, 0, 0), members)
 	deliverQuote(sub, c.QuoteUpdate{Symbol: "AAPL", Name: "Apple", Revision: 2}, members)
 	got := <-sub.updates
 	if got.Name != "Apple" || got.Revision != 2 || got.QuotePrice == nil || got.QuotePrice.Price != 100 {
 		t.Fatalf("coalesced metadata lost queued price: %+v", got)
+	}
+}
+
+// A metadata-only update coalesced behind a priced tick inherits the price
+// but must keep the highest revision: a revision inherited as 0 would disable
+// the downstream accept stale gate for the merged update. Tested directly on
+// the merge hook because mailbox pump scheduling cannot force coalescing
+// deterministically.
+func TestMailboxMergeKeepsHighestRevisionBehindPricedTick(t *testing.T) {
+	priced := c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 101}}, 0, 1724000000)
+	metadata := c.QuoteUpdate{Symbol: "AAPL", Name: "Apple", QuoteSource: c.QuoteSourceYahoo}
+	got := mergeCoalescedQuoteUpdates(priced, metadata)
+	if got.Name != "Apple" || got.QuotePrice == nil || got.QuotePrice.Price != 101 || got.Revision != 1724000000 {
+		t.Fatalf("merged mailbox update = %+v, want Apple with price 101 at revision 1724000000", got)
+	}
+}
+
+// Revision 0 updates (Yahoo unary, FX, subscription seeds) and updates from
+// different sources must flow through the mailbox: coalescing is by arrival
+// under the serialized run loop, never by a (source, generation, revision)
+// comparison that would drop metadata-only updates or mix source domains. Each
+// update is awaited before the next deliver so coalescing cannot remove one.
+func TestMailboxDeliversRevisionZeroAndCrossSourceUpdates(t *testing.T) {
+	members := map[string]struct{}{"AAPL": {}, "MSFT": {}}
+	sub := newTestSubscription(t, make(chan c.QuoteUpdate, 8), members)
+	deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", Name: "Apple", QuoteSource: c.QuoteSourceYahoo, QuotePrice: c.QuotePrice{Price: 100}}, 0, 0), members)
+	yahoo := <-sub.updates
+	if yahoo.Revision != 0 || yahoo.QuotePrice == nil || yahoo.QuotePrice.Price != 100 {
+		t.Fatalf("revision 0 priced update rejected or mangled: %+v", yahoo)
+	}
+	// A literal metadata-only update carries no QuotePrice; NewQuoteUpdate would
+	// always attach a zero-priced one.
+	deliverQuote(sub, c.QuoteUpdate{Symbol: "MSFT", Name: "Microsoft", QuoteSource: c.QuoteSourceYahoo}, members)
+	metadata := <-sub.updates
+	if metadata.Symbol != "MSFT" || metadata.QuotePrice != nil {
+		t.Fatalf("revision 0 metadata-only update rejected or given a price: %+v", metadata)
+	}
+	deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 101}}, 3, 1724000000), members)
+	alpaca := <-sub.updates
+	if alpaca.QuoteSource != c.QuoteSourceAlpaca || alpaca.QuotePrice == nil || alpaca.QuotePrice.Price != 101 {
+		t.Fatalf("cross-source live tick rejected or mangled: %+v", alpaca)
+	}
+}
+
+// A reader consuming while delivery overflows the channel must never observe a
+// price regression for a symbol: the mailbox coalesces before the pump sends.
+func TestMailboxConcurrentDeliverAndReadNeverRegressesPrice(t *testing.T) {
+	members := map[string]struct{}{"AAPL": {}}
+	sub := newTestSubscription(t, make(chan c.QuoteUpdate, 2), members)
+
+	const bursts = 2000
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= bursts; i++ {
+			deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: float64(i)}}, 0, 0), members)
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		previous := 0.0
+		for value := 0.0; value != bursts; {
+			select {
+			case quote, ok := <-sub.updates:
+				if !ok {
+					t.Error("update channel closed during delivery")
+					return
+				}
+				value = quote.QuotePrice.Price
+				if value < previous {
+					t.Errorf("price regressed from %v to %v", previous, value)
+					return
+				}
+				previous = value
+			case <-time.After(2 * time.Second):
+				t.Errorf("timed out waiting for %v after %v", bursts, previous)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+// Close flushes mailbox values the pump never took into the channel, so a
+// quote acknowledged by deliverQuote stays readable after close even when the
+// pump had not woken yet. Nothing is delivered beyond the buffer capacity.
+func TestSubscriptionCloseFlushesQuoteDeliveredBeforeClose(t *testing.T) {
+	members := map[string]struct{}{"AAPL": {}}
+	sub := newTestSubscription(t, make(chan c.QuoteUpdate, 2), members)
+	deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 100}}, 0, 0), members)
+	sub.closeLocked()
+	quote, open := <-sub.updates
+	if !open || quote.QuotePrice == nil || quote.QuotePrice.Price != 100 {
+		t.Fatalf("flushed quote after close = %+v (open=%t)", quote, open)
+	}
+	if _, open := <-sub.updates; open {
+		t.Fatal("closed subscription channel stayed open")
+	}
+}
+
+// Close lets the pump finish flushing into the channel, so already-buffered
+// quotes remain readable, and then closes the channel. Values still parked in
+// the mailbox are flushed into the remaining buffer capacity.
+func TestSubscriptionCloseDeliversBufferedQuotesThenCloses(t *testing.T) {
+	members := map[string]struct{}{"AAPL": {}}
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceYahoo: &testMktDataFeed{}})
+	sub, err := service.Service.Subscribe([]string{"AAPL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.mu.Lock()
+	deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 100}}, 0, 0), members)
+	service.mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(sub.updates) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	sub.Close()
+	quote, open := <-sub.Updates()
+	if !open || quote.QuotePrice == nil || quote.QuotePrice.Price != 100 {
+		t.Fatalf("buffered quote after close = %+v (open=%t)", quote, open)
+	}
+	if _, open := <-sub.Updates(); open {
+		t.Fatal("closed subscription channel stayed open")
+	}
+	sub.Close() // idempotent
+}
+
+// Pending capacity grows with the subscribed union so a generation change can
+// park a burst across more distinct symbols than the configured queue size.
+func TestRouterPendingCapacityCoversSubscribedUnion(t *testing.T) {
+	symbols := make([]string, 0, 12)
+	for i := range 12 {
+		symbols = append(symbols, fmt.Sprintf("SYM%02d", i))
+	}
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{c.QuoteSourceAlpaca: &testMktDataFeed{}})
+	sub, err := service.Service.Subscribe(symbols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	if capacity := service.router.capacity; capacity < len(symbols) {
+		t.Fatalf("pending capacity = %d, want at least the %d subscribed symbols", capacity, len(symbols))
 	}
 }
 

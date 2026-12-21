@@ -192,7 +192,7 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 		prices: make(map[string]float64), fundamentals: make(map[string]Fundamental),
 		coveredSymbols: make(map[string]c.QuoteUpdate),
 		factories:      MktFeedFactoryMap{c.QuoteSourceAlpaca: alpacaFactory},
-		router:         newRouter(),
+		router:         newRouter(quoteQueueSize),
 		chanError:      make(chan error, errChanSize), chanQuotes: make(chan c.QuoteUpdate, quoteQueueSize),
 		chanRates:      make(chan c.CurrencyRates, quoteChanSize),
 		fxRequests:     make(chan []string, quoteChanSize),
@@ -491,8 +491,7 @@ func (o *Service) beginCleanup(cause error) {
 	o.state = lifecycleStopping
 	o.extraService.closeSubscriptions()
 	for sub := range o.subscribers {
-		sub.closed = true
-		close(sub.updates)
+		sub.closeLocked()
 		delete(o.subscribers, sub)
 	}
 	cleanupStarted := time.Now()
@@ -561,6 +560,10 @@ func (o *Service) finishCleanup(err error) {
 	}
 }
 
+// deliverQuote parks the update in the subscription's coalescing mailbox
+// instead of draining the update channel: the mailbox pump is the only sender
+// on sub.updates, so a concurrent reader can never interleave with delivery
+// and observe an older tick after a newer one (C3).
 func deliverQuote(sub *Subscription, quote c.QuoteUpdate, symbols map[string]struct{}) {
 	symbol := quoteSymbol(quote)
 	if symbol == "" {
@@ -570,35 +573,7 @@ func deliverQuote(sub *Subscription, quote c.QuoteUpdate, symbols map[string]str
 		return
 	}
 	quote.Symbol = symbol
-	quote = quote.Clone()
-	select {
-	case sub.updates <- quote:
-		return
-	default:
-	}
-	// Capacity reserves one slot per symbol; coalesce duplicates instead of losing unseen symbols.
-	latest := make(map[string]c.QuoteUpdate)
-	keep := func(update c.QuoteUpdate) {
-		key := quoteSymbol(update)
-		if update.QuotePrice == nil {
-			update.QuotePrice = latest[key].QuotePrice
-		}
-		latest[key] = update
-	}
-drain:
-	for range cap(sub.updates) {
-		select {
-		case queued := <-sub.updates:
-			keep(queued)
-		default:
-			break drain
-		}
-	}
-	keep(quote)
-	for _, queued := range latest {
-		sub.updates <- queued
-	}
-	slog.Debug("Market-data quote queue coalesced", "symbol_count", len(latest), "queue_capacity", cap(sub.updates))
+	sub.outbound.Deliver(symbol, quote.Clone())
 }
 
 func cloneSymbols(symbols map[string]struct{}) []string {

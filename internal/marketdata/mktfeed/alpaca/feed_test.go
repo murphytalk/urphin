@@ -485,10 +485,13 @@ func TestQuoteOutputBackpressureDoesNotBlockOwner(t *testing.T) {
 		quotes, err := feed.Snapshot(context.Background(), false)
 		return err == nil && len(quotes) == 1 && quotes[0].QuotePrice.Price == 101
 	})
+	// The owner never blocks on the output; the parked burst update is
+	// delivered by the outbound pump once a reader appears instead of being
+	// silently dropped.
 	select {
 	case <-updates:
-		t.Error("unbuffered output unexpectedly received an update")
-	default:
+	case <-time.After(2 * time.Second):
+		t.Error("parked update was dropped instead of delivered")
 	}
 }
 
@@ -673,6 +676,58 @@ func receiveQuotes(t *testing.T, feed *MktDataFeed) []c.QuoteUpdate {
 	}
 	t.Fatal("timed out waiting for quote cache update")
 	return nil
+}
+
+// A market-open burst across more symbols than the Service quote channel
+// buffers must not drop unseen symbols: same-symbol ticks coalesce and every
+// distinct symbol reaches the output (E2).
+func TestBurstDeliveryKeepsEverySymbol(t *testing.T) {
+	stamp := time.Date(2026, time.November, 3, 10, 0, 0, 0, time.UTC)
+	snapshots := map[string]float64{"AAPL": 100, "MSFT": 200, "NVDA": 300, "SPY": 400}
+	snapshotClient := &fakeSnapshotClient{snapshots: snapshotsAt(snapshots, stamp)}
+	for symbol := range snapshots {
+		snapshotClient.snapshots[symbol].PrevDailyBar = &marketdata.Bar{Close: snapshots[symbol]}
+	}
+	factory, getStream := streamFactoryFor(t, nil)
+	updates := make(chan c.QuoteUpdate, 2) // smaller than the 4-symbol burst
+	feed := newFeedForTest(t, snapshotClient, factory, updates, nil)
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL", "MSFT", "NVDA", "SPY"}, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 12 rapid ticks across 4 symbols: each symbol ticks 3 times, latest
+	// midpoint = base + 3/2.
+	for i := 1; i <= 3; i++ {
+		for symbol, base := range snapshots {
+			getStream().callbacks.quote(stream.Quote{Symbol: symbol, BidPrice: base, AskPrice: base + float64(i), Timestamp: stamp.Add(time.Duration(i) * time.Second)})
+		}
+	}
+	latest := make(map[string]float64, len(snapshots))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		settled := true
+		for symbol, base := range snapshots {
+			if latest[symbol] != base+1.5 {
+				settled = false
+				break
+			}
+		}
+		if settled {
+			break
+		}
+		select {
+		case update := <-updates:
+			latest[update.Symbol] = update.QuotePrice.Price
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	for symbol, base := range snapshots {
+		if latest[symbol] != base+1.5 {
+			t.Errorf("symbol %s latest delivered price = %v, want %v (burst dropped or coalesced wrong tick)", symbol, latest[symbol], base+1.5)
+		}
+	}
 }
 
 func waitForCondition(t *testing.T, condition func() bool) {
