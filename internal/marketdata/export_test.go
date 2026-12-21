@@ -6,6 +6,7 @@ func (m *Service) routeQuote(source c.QuoteSource, quote c.AssetQuote) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.handleQuote(source, c.NewQuoteUpdate(quote, 0, 0))
+	m.flushCoverageChange()
 }
 
 func (m *Service) inspect() *ownerSnapshot {

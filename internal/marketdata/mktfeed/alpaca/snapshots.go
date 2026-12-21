@@ -36,7 +36,7 @@ func NewSnapshotClient(ctx context.Context, credentials c.KeySecretCfg, feed mar
 }
 
 // GetPrices fetches one batch of Alpaca snapshots without starting a stream.
-func GetPrices(symbols []string, credentials c.KeySecretCfg) (map[string]float64, error) {
+func GetPrices(ctx context.Context, symbols []string, credentials c.KeySecretCfg) (map[string]float64, error) {
 	if len(symbols) == 0 {
 		return map[string]float64{}, nil
 	}
@@ -45,7 +45,7 @@ func GetPrices(symbols []string, credentials c.KeySecretCfg) (map[string]float64
 	}
 
 	slog.Info("Connecting to Alpaca market-data feed for one-shot snapshots", "feed", "IEX", "symbols", uniqueSymbols(symbols))
-	prices, err := getPrices(context.Background(), alpacaSnapshotClient{credentials}, symbols)
+	prices, err := getPrices(ctx, alpacaSnapshotClient{credentials}, symbols)
 	if err != nil {
 		slog.Error("Alpaca one-shot market-data snapshot request failed", "error", err)
 		return nil, err
@@ -55,53 +55,56 @@ func GetPrices(symbols []string, credentials c.KeySecretCfg) (map[string]float64
 }
 
 func getPrices(ctx context.Context, client snapshotClient, symbols []string) (map[string]float64, error) {
-	quotes, err := getAssetQuotes(ctx, client, symbols)
+	entries, missing, err := getQuoteEntries(ctx, client, symbols)
 	if err != nil {
 		return nil, err
 	}
-	prices := make(map[string]float64, len(quotes))
-	for symbol, quote := range quotes {
-		prices[symbol] = quote.QuotePrice.Price
+	prices := make(map[string]float64, len(entries))
+	for symbol, entry := range entries {
+		prices[symbol] = entry.quote.QuotePrice.Price
+	}
+	// One-shot callers stay strict like Yahoo: partial data comes back with an
+	// error naming the missing tickers so the caller can fall back.
+	if len(missing) > 0 {
+		return prices, fmt.Errorf("Alpaca returned no usable snapshot for tickers %q", missing)
 	}
 	return prices, nil
 }
 
-func getAssetQuotes(ctx context.Context, client snapshotClient, symbols []string) (map[string]c.AssetQuote, error) {
-	entries, err := getQuoteEntries(ctx, client, symbols)
-	if err != nil {
-		return nil, err
-	}
-	quotes := make(map[string]c.AssetQuote, len(entries))
-	for symbol, entry := range entries {
-		quotes[symbol] = entry.quote
-	}
-	return quotes, nil
-}
-
-func getQuoteEntries(ctx context.Context, client snapshotClient, symbols []string) (map[string]quoteEntry, error) {
+// getQuoteEntries fetches one snapshot batch. A transport failure fails the
+// whole batch; a missing or unusable per-symbol snapshot only drops that
+// ticker, which is reported in missing, so one unsupported ticker cannot
+// block the entire Alpaca stream (P2).
+func getQuoteEntries(ctx context.Context, client snapshotClient, symbols []string) (map[string]quoteEntry, []string, error) {
 	requested := uniqueSymbols(symbols)
 	if len(requested) == 0 {
-		return map[string]quoteEntry{}, nil
+		return map[string]quoteEntry{}, nil, nil
 	}
 
 	snapshots, err := client.GetSnapshots(ctx, requested, marketdata.GetSnapshotRequest{Feed: marketdata.IEX})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get Alpaca snapshots: %w", err)
+		return nil, nil, fmt.Errorf("failed to get Alpaca snapshots: %w", err)
 	}
 
 	quotes := make(map[string]quoteEntry, len(requested))
+	var missing []string
 	for _, symbol := range requested {
 		snapshot, exists := snapshots[symbol]
 		if !exists {
-			return nil, fmt.Errorf("Alpaca returned no snapshot for ticker %q", symbol)
+			missing = append(missing, symbol)
+			continue
 		}
 		quote, timestamp, err := assetQuoteFromSnapshot(symbol, snapshot)
 		if err != nil {
-			return nil, err
+			missing = append(missing, symbol)
+			continue
 		}
 		quotes[symbol] = quoteEntry{quote: quote, timestamp: timestamp}
 	}
-	return quotes, nil
+	if len(missing) > 0 {
+		slog.Warn("Alpaca snapshot batch incomplete; unusable tickers excluded from this batch", "missing_count", len(missing), "missing", missing)
+	}
+	return quotes, missing, nil
 }
 
 type contextRoundTripper struct {
@@ -212,15 +215,24 @@ func assetQuoteFromSnapshot(symbol string, snapshot *marketdata.Snapshot) (c.Ass
 	return assetQuote, timestamp, nil
 }
 
-// shortcut: assumes weekdays with a 9:30–16:00 ET session; use Alpaca's market clock for early-close accuracy.
-func isRegularSession(now time.Time, dailyBar *marketdata.Bar) bool {
-	if dailyBar == nil || dailyBar.Timestamp.IsZero() {
-		return false
-	}
+// newYorkLocation caches the session timezone once per process; a nil
+// location (unresolvable tzdata) keeps isRegularSession failing safely to
+// "not a regular session" instead of panicking in Time.In.
+var newYorkLocation = func() *time.Location {
 	location, err := time.LoadLocation("America/New_York")
 	if err != nil {
+		slog.Warn("America/New_York timezone unavailable; session detection disabled", "error", err)
+		return nil
+	}
+	return location
+}()
+
+// shortcut: assumes weekdays with a 9:30–16:00 ET session; use Alpaca's market clock for early-close accuracy.
+func isRegularSession(now time.Time, dailyBar *marketdata.Bar) bool {
+	if dailyBar == nil || dailyBar.Timestamp.IsZero() || newYorkLocation == nil {
 		return false
 	}
+	location := newYorkLocation
 	now = now.In(location)
 	barTime := dailyBar.Timestamp.In(location)
 	if now.Year() != barTime.Year() || now.YearDay() != barTime.YearDay() ||

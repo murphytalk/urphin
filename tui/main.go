@@ -376,7 +376,7 @@ func resolveOneShotMktDataFeed(feed c.QuoteSource, override string, credentials 
 			if credentials.Key == "" || credentials.Secret == "" {
 				alpacaErr = errors.New("Alpaca API key and secret are required")
 			} else {
-				prices, err := mktdata.AlpacaGetPrices(tickers, credentials)
+				prices, err := mktdata.AlpacaGetPrices(requestCtx, tickers, credentials)
 				if err == nil {
 					return prices, nil
 				}
