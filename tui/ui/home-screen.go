@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -91,10 +90,20 @@ type commandInvocation struct {
 	args         map[string]string
 	ctx          context.Context
 	cancel       context.CancelFunc
+	runCancel    context.CancelFunc
 	updates      chan struct{}
 	requirements registry.TUIRequirements
 	refreshing   bool
 	portfolio    *portfolio.Service
+}
+
+func (inv *commandInvocation) nextRunContext() context.Context {
+	if inv.runCancel != nil {
+		inv.runCancel()
+	}
+	runCtx, runCancel := context.WithCancel(inv.ctx)
+	inv.runCancel = runCancel
+	return runCtx
 }
 
 type portfolioChangedMsg struct{}
@@ -256,8 +265,19 @@ func (m *Model) waitForPortfolio() tea.Cmd {
 	}
 }
 
+func assetQuotesEqual(a, b c.AssetQuote) bool {
+	if (a.Fundamental == nil) != (b.Fundamental == nil) {
+		return false
+	}
+	if a.Fundamental != nil && *a.Fundamental != *b.Fundamental {
+		return false
+	}
+	a.Fundamental, b.Fundamental = nil, nil
+	return a == b
+}
+
 func (m *Model) applySnapshot(next portfolio.Snapshot) tea.Cmd {
-	membershipChanged := !reflect.DeepEqual(m.snapshot.Lists, next.Lists)
+	membershipChanged := m.snapshot.ListsRevision != next.ListsRevision
 	previous := m.snapshot
 	previousVisible := m.visibleSymbols()
 	m.snapshot, m.app.Watchlists = next, next.Lists
@@ -280,21 +300,28 @@ func (m *Model) applySnapshot(next portfolio.Snapshot) tea.Cmd {
 			slog.Warn("Update portfolio quote priority", "error", err)
 		}
 	}
+	visibleChanged := false
 	if membershipChanged || !slices.Equal(previousVisible, m.visibleSymbols()) {
-		cmd = m.setWatchlist()
+		cmd = m.setWatchlistAssets()
+		visibleChanged = true
 	} else {
 		for _, symbol := range m.visibleSymbols() {
+			prevQuote, prevOK := previous.Quotes[symbol]
+			nextQuote, nextOK := next.Quotes[symbol]
 			if previous.Positions[symbol] != next.Positions[symbol] ||
 				(previous.PositionErrors[symbol] == nil) != (next.PositionErrors[symbol] == nil) ||
-				previous.Quotes[symbol] != next.Quotes[symbol] {
+				prevOK != nextOK || !assetQuotesEqual(prevQuote, nextQuote) {
 				m.watchlist, cmd = m.watchlist.Update(watchlist.UpdateAssetsMsg(m.displayedAssets()))
-				m.refreshContent()
+				visibleChanged = true
 				break
 			}
 		}
 	}
+	prevSummaryHeight := m.summary.Height()
 	m.updateSummary()
-	m.resize()
+	if visibleChanged || m.summary.Height() != prevSummaryHeight {
+		m.resize()
+	}
 	return cmd
 }
 
@@ -398,10 +425,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.syncCommandPromptStyle()
 		if msg.name == "G" {
-			if invocation != nil {
-				invocation.cancel()
-				m.commandInvocation = nil
-			}
+			m.cancelCommandInvocation()
 			if oldDiagnostic != m.commandDiagnosticRows() {
 				m.resize()
 			}
@@ -428,8 +452,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.resize()
 		}
 		if invocation != nil && (msg.err != nil || (msg.content == "" && msg.table == nil)) {
-			invocation.cancel()
-			m.commandInvocation = nil
+			m.cancelCommandInvocation()
 		} else if invocation != nil && invocation.requirements.RefreshOnMarketData {
 			return m, waitForMarketUpdate(invocation)
 		}
@@ -439,7 +462,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		inv.refreshing = true
-		return m, executeCommand(inv, true, m.app)
+		return m, executeCommand(inv, inv.nextRunContext(), true, m.app)
 	case spinner.TickMsg:
 		if m.marketLoading {
 			var cmd tea.Cmd
@@ -451,6 +474,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case row.FrameMsg:
 		// Row animation timers feed the watchlist renderer, never the market-data producer.
+		if !m.watchlist.HasRow(msg.ID) {
+			return m, nil
+		}
 		var cmd tea.Cmd
 		m.watchlist, cmd = m.watchlist.Update(msg)
 		m.refreshContent()
@@ -463,10 +489,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateFilter(msg)
 		}
 		if msg.Keystroke() == "home" && (m.result.Active() || m.commandInvocation != nil) {
-			if m.commandInvocation != nil {
-				m.commandInvocation.cancel()
-				m.commandInvocation = nil
-			}
+			m.cancelCommandInvocation()
 			m.result.Clear()
 			m.viewport.GotoTop()
 			m.resize()
@@ -474,9 +497,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch msg.Keystroke() {
 		case "f10", "ctrl+c", "ctrl+d":
-			if m.commandInvocation != nil {
-				m.commandInvocation.cancel()
-			}
+			m.cancelCommandInvocation()
 			slog.Debug("UI quit key received", "key", msg.Keystroke())
 			return m, tea.Quit
 		case "tab":
@@ -547,20 +568,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.syncCommandPromptStyle()
 						return m, nil
 					}
+					m.cancelCommandInvocation()
 					m.selected = selected
 					m.commandInput.Reset()
 					m.commandErr = nil
 					m.result.Clear()
 					m.syncCommandPromptStyle()
-					cmd := m.changeWatchlist(0)
-					m.resize()
-					return m, cmd
+					return m, m.changeWatchlist(0)
 				}
 			}
 			m.commandErr = nil
-			if m.commandInvocation != nil {
-				m.commandInvocation.cancel()
-			}
+			m.cancelCommandInvocation()
 			m.nextCommandID++
 			ctx, cancel := context.WithCancel(m.ctx)
 			inv := &commandInvocation{id: m.nextCommandID, line: line, name: name, args: maps.Clone(args), ctx: ctx, cancel: cancel, requirements: commands.RequirementsForTUI(name), portfolio: m.portfolio}
@@ -577,7 +595,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.result, cmd = m.result.Update(cmdview.StartResultMsg{Header: commandResultHeader(name)})
 			}
 			m.resize()
-			return m, tea.Batch(cmd, executeCommand(inv, false, m.app))
+			return m, tea.Batch(cmd, executeCommand(inv, inv.nextRunContext(), false, m.app))
 		case "esc":
 			m.resetCommandHistoryNavigation()
 			m.commandInput.Reset()
@@ -708,7 +726,20 @@ func (m *Model) resetCommandHistoryNavigation() {
 	m.commandHistoryPrefix = ""
 }
 
-func executeCommand(inv *commandInvocation, refresh bool, app setup.AppCtx) tea.Cmd {
+func (m *Model) cancelCommandInvocation() {
+	if m.commandInvocation != nil {
+		if m.commandInvocation.runCancel != nil {
+			m.commandInvocation.runCancel()
+			m.commandInvocation.runCancel = nil
+		}
+		m.commandInvocation.cancel()
+		m.commandInvocation = nil
+	}
+	m.commandRunning = false
+	m.commandWorkerID = 0
+}
+
+func executeCommand(inv *commandInvocation, runCtx context.Context, refresh bool, app setup.AppCtx) tea.Cmd {
 	if app.Settings != nil {
 		settings := *app.Settings
 		app.Settings = &settings
@@ -717,22 +748,25 @@ func executeCommand(inv *commandInvocation, refresh bool, app setup.AppCtx) tea.
 		local := app
 		if inv.requirements.RefreshOnMarketData {
 			local.OnMarketDataUpdate = func() {
+				if runCtx.Err() != nil {
+					return
+				}
 				select {
 				case inv.updates <- struct{}{}:
 				default:
 				}
 			}
 		}
-		result, err := commands.RunTUI(inv.ctx, &local, inv.name, maps.Clone(inv.args))
+		result, err := commands.RunTUI(runCtx, &local, inv.name, maps.Clone(inv.args))
 		if err == nil && result.FollowupName != "" {
-			followup, followupErr := commands.RunTUI(inv.ctx, &local, result.FollowupName, maps.Clone(result.FollowupArgs))
+			followup, followupErr := commands.RunTUI(runCtx, &local, result.FollowupName, maps.Clone(result.FollowupArgs))
 			if followupErr != nil {
 				result.Content += "\nTX read warning: " + cleanAlertText(followupErr.Error())
 			} else {
 				result.Table = followup.Table
 			}
 			if inv.portfolio != nil {
-				if refreshErr := inv.portfolio.Refresh(context.WithoutCancel(inv.ctx)); refreshErr != nil {
+				if refreshErr := inv.portfolio.Refresh(context.WithoutCancel(runCtx)); refreshErr != nil {
 					result.Content += "\nPortfolio refresh warning: " + cleanAlertText(refreshErr.Error())
 				}
 			}
@@ -927,7 +961,7 @@ func (m *Model) changeWatchlist(step int) tea.Cmd {
 	}
 	m.app.Settings.SelectedWatchlist = m.app.Watchlists[m.selected].Name
 	m.viewport.GotoTop()
-	cmd := m.setWatchlist()
+	cmd := m.setWatchlistAssets()
 	if m.app.Settings.FollowWatchlist {
 		m.updateSummary()
 	}
@@ -938,10 +972,15 @@ func (m *Model) changeWatchlist(step int) tea.Cmd {
 	return cmd
 }
 
-// setWatchlist sends portfolio-owner assets to the visible watchlist renderer only.
-func (m *Model) setWatchlist() tea.Cmd {
+func (m *Model) setWatchlistAssets() tea.Cmd {
 	var cmd tea.Cmd
 	m.watchlist, cmd = m.watchlist.Update(watchlist.SetAssetsMsg(m.displayedAssets()))
+	return cmd
+}
+
+// setWatchlist sends portfolio-owner assets to the visible watchlist renderer only.
+func (m *Model) setWatchlist() tea.Cmd {
+	cmd := m.setWatchlistAssets()
 	m.refreshContent()
 	return cmd
 }
@@ -973,11 +1012,14 @@ func (m *Model) activeFilter() c.WatchlistFilter {
 }
 
 func (m *Model) refreshContent() {
-	content := m.watchlist.View()
-	if len(m.visibleSymbols()) == 0 {
+	var content string
+	switch {
+	case len(m.visibleSymbols()) == 0:
 		content = "No tickers"
-	} else if len(m.displayedAssets()) == 0 && m.activeFilter().Enabled {
+	case m.activeFilter().Enabled && m.watchlist.Empty():
 		content = "No matching tickers"
+	default:
+		content = m.watchlist.View()
 	}
 	m.viewport.SetContent(strings.TrimSuffix(content, "\n"))
 }
@@ -1002,6 +1044,10 @@ func commandResultHeader(name string) string {
 	return sanitizeCommandDiagnostic(cases.Title(language.English, cases.NoLower).String(help))
 }
 
+func (m *Model) commandRegionWidth() int {
+	return min(48, m.width/2, max(0, m.width-ansi.StringWidth("F10 Exit")-1))
+}
+
 func (m *Model) resize() {
 	header := 0
 	if m.app.Settings.ShowSummary {
@@ -1009,8 +1055,8 @@ func (m *Model) resize() {
 	}
 	m.viewport.SetWidth(m.width)
 	if m.commandVisible() {
-		region := min(48, m.width/2, max(0, m.width-ansi.StringWidth("F10 Exit")-1))
-		m.commandInput.SetWidth(max(1, region-3))
+		region := m.commandRegionWidth()
+		m.commandInput.SetWidth(max(1, region-ansi.StringWidth(m.commandInput.Prompt)-1))
 	}
 	m.viewport.SetHeight(max(0, m.height-header-2-m.commandDiagnosticRows()))
 	m.result, _ = m.result.Update(tea.WindowSizeMsg{Width: m.width, Height: max(0, m.height-header-1-m.commandDiagnosticRows())})
@@ -1226,7 +1272,7 @@ func (m *Model) setCommandCursor(view *tea.View) {
 	if cursor == nil {
 		return
 	}
-	region := min(48, m.width/2, max(0, m.width-ansi.StringWidth("F10 Exit")-1))
+	region := m.commandRegionWidth()
 	cursor.Position.X += m.width - region
 	cursor.Position.Y = m.height - 1
 	view.Cursor = cursor
@@ -1251,7 +1297,7 @@ func (m *Model) footer() string {
 	}
 	budget := m.width
 	if m.commandVisible() {
-		region := min(48, m.width/2, max(0, m.width-ansi.StringWidth("F10 Exit")-1))
+		region := m.commandRegionWidth()
 		budget = max(0, m.width-region-1)
 	}
 	feedLabel := m.marketDataFeedName()
@@ -1297,7 +1343,7 @@ func (m *Model) footer() string {
 		text += " · "
 	}
 	if m.commandVisible() {
-		region := min(48, m.width/2, max(0, m.width-ansi.StringWidth("F10 Exit")-1))
+		region := m.commandRegionWidth()
 		right := m.commandInput.View()
 		leftBudget := max(0, m.width-region-1)
 		text = ansi.Truncate(text, leftBudget, "")
@@ -1314,7 +1360,7 @@ func (m *Model) syncDashboardPrompt() {
 	}
 	m.commandInput.Prompt = prompt
 	if m.commandVisible() {
-		region := min(48, m.width/2, max(0, m.width-ansi.StringWidth("F10 Exit")-1))
+		region := m.commandRegionWidth()
 		m.commandInput.SetWidth(max(1, region-ansi.StringWidth(prompt)-1))
 	}
 }

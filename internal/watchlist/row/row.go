@@ -105,6 +105,9 @@ func (m *Model) Init() tea.Cmd {
 	return nil
 }
 
+// ID returns the stable row identifier used to route animation frame messages.
+func (m *Model) ID() int { return m.id }
+
 func (m *Model) SetBadges(badges []Badge) { m.config.Badges = badges }
 func (m *Model) SetStyles(styles theme.Styles) {
 	m.config.Styles = styles

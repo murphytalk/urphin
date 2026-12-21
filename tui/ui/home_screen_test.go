@@ -19,7 +19,9 @@ import (
 	"github.com/murphytalk/urphin/internal/theme"
 	"github.com/murphytalk/urphin/internal/watchlist/row"
 	"github.com/murphytalk/urphin/shared/portfolio"
+	"github.com/murphytalk/urphin/tui/commands/registry"
 	"github.com/murphytalk/urphin/tui/setup"
+	"github.com/murphytalk/urphin/tui/ui/cmdview"
 	"github.com/murphytalk/urphin/tui/ui/textinput"
 )
 
@@ -862,7 +864,7 @@ func TestMutationWorkerRunsFilteredTXAfterCommit(t *testing.T) {
 		app.Db = b
 		ctx, cancel := context.WithCancel(context.Background())
 		inv := &commandInvocation{id: 1, name: test.name, args: test.args, ctx: ctx, cancel: cancel}
-		msg := executeCommand(inv, false, app)().(commandResultMsg)
+		msg := executeCommand(inv, ctx, false, app)().(commandResultMsg)
 		if msg.err != nil {
 			t.Fatalf("%s: %v", test.name, msg.err)
 		}
@@ -908,7 +910,7 @@ func TestMutationWorkerRefreshesOpenAndClosedPositionWhenFollowupReadFails(t *te
 	m.startPortfolio()
 	for i, side := range []string{"BUY", "SELL"} {
 		inv := &commandInvocation{id: 2, name: "ATX", args: map[string]string{"broker": "IB", "side": side, "date": "20260101", "ticker": "AAPL", "price": "8", "shares": "2", "fee": "0"}, ctx: ctx, portfolio: m.portfolio}
-		msg := executeCommand(inv, false, app)().(commandResultMsg)
+		msg := executeCommand(inv, ctx, false, app)().(commandResultMsg)
 		if msg.err != nil || msg.table != nil || !strings.Contains(msg.content, "ATX added") || !strings.Contains(msg.content, "TX read warning:") || !strings.Contains(msg.content, "read failed") {
 			t.Fatalf("follow-up failure hid committed write: %+v", msg)
 		}
@@ -923,5 +925,133 @@ func TestMutationWorkerRefreshesOpenAndClosedPositionWhenFollowupReadFails(t *te
 	}
 	if !reflect.DeepEqual(b.events, []string{"write", "tx", "write", "tx"}) {
 		t.Fatalf("follow-up failure events = %v", b.events)
+	}
+}
+
+func TestApplySnapshotUsesListsRevisionAndSkipsIdenticalQuoteValues(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "Main", Tickers: []string{"AAPL"}}}, nil)
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
+	q1 := c.NewQuoteUpdate(c.AssetQuote{
+		Symbol: "AAPL", Name: "Apple", Class: c.AssetClassStock,
+		Currency:    c.Currency{FromCurrencyCode: "USD"},
+		QuotePrice:  c.QuotePrice{Price: 100, PricePrevClose: 99, Change: 1},
+		Fundamental: &c.Fundamental{Sector: "Tech", FiftyTwoWeekHigh: 120},
+	}, 0, 1)
+	uiTestUpdate(t, m, QuoteBatchMsg{q1})
+
+	// Open filter popup; a quote-only update (same ListsRevision) must not close it.
+	m.openFilter()
+	m.viewport.SetContent("SENTINEL")
+	// Fresh *Fundamental pointer with identical field values must not trigger refreshContent.
+	q2 := c.NewQuoteUpdate(c.AssetQuote{
+		Symbol: "AAPL", Name: "Apple", Class: c.AssetClassStock,
+		Currency:    c.Currency{FromCurrencyCode: "USD"},
+		QuotePrice:  c.QuotePrice{Price: 100, PricePrevClose: 99, Change: 1},
+		Fundamental: &c.Fundamental{Sector: "Tech", FiftyTwoWeekHigh: 120},
+	}, 0, 2)
+	uiTestUpdate(t, m, QuoteBatchMsg{q2})
+	if !m.filterOpen {
+		t.Fatal("quote-only update closed open filter popup")
+	}
+	if got := m.viewport.GetContent(); got != "SENTINEL" {
+		t.Fatalf("identical quote with new Fundamental pointer triggered refreshContent: %q", got)
+	}
+
+	// Mutating Lists without bumping ListsRevision must not trigger membership reset.
+	sameRev := m.snapshot
+	sameRev.Lists = []databackend.Watchlist{{Name: "Renamed", Tickers: []string{"AAPL"}}}
+	m.applySnapshot(sameRev)
+	if !m.filterOpen || m.app.Settings.SelectedWatchlist != "Main" {
+		t.Fatal("applySnapshot invalidated membership without ListsRevision change")
+	}
+
+	// Bumping ListsRevision closes filter and updates selection.
+	nextRev := sameRev
+	nextRev.ListsRevision++
+	m.applySnapshot(nextRev)
+	if m.filterOpen || m.app.Settings.SelectedWatchlist != "Renamed" {
+		t.Fatalf("ListsRevision bump did not reset membership: filterOpen=%v selected=%q", m.filterOpen, m.app.Settings.SelectedWatchlist)
+	}
+}
+
+func TestWatchCommandCancelsActiveRefreshOnMarketDataInvocation(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "Main", Tickers: []string{"AAPL"}}, {Name: "Alt", Tickers: []string{"MSFT"}}}, nil)
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
+
+	ctx, cancel := context.WithCancel(m.ctx)
+	inv := &commandInvocation{
+		id: 7, line: "OPT", name: "OPT",
+		ctx: ctx, cancel: cancel,
+		updates:      make(chan struct{}, 1),
+		requirements: registry.TUIRequirements{RefreshOnMarketData: true},
+	}
+	runCtx := inv.nextRunContext()
+	m.commandInvocation = inv
+	m.commandWorkerID = inv.id
+	m.result, _ = m.result.Update(cmdview.SetResultMsg{Header: "OPT", Content: "option view"})
+
+	m.commandInput.SetValue("WATCH Alt")
+	uiTestUpdate(t, m, uiTestKey(tea.KeyEnter))
+
+	if m.selected != 1 || m.result.Active() {
+		t.Fatalf("WATCH Alt did not switch watchlist and clear result: selected=%d active=%v", m.selected, m.result.Active())
+	}
+	if m.commandInvocation != nil || m.commandRunning || m.commandWorkerID != 0 {
+		t.Fatalf("WATCH Alt did not reset invocation state: inv=%v running=%v workerID=%d", m.commandInvocation, m.commandRunning, m.commandWorkerID)
+	}
+	if ctx.Err() == nil || runCtx.Err() == nil {
+		t.Fatal("WATCH Alt did not cancel invocation and active run contexts")
+	}
+
+	// Stale market update and late command result must not re-open the dismissed view.
+	uiTestUpdate(t, m, marketUpdateMsg{id: inv.id})
+	uiTestUpdate(t, m, commandResultMsg{id: inv.id, name: "OPT", content: "stale", refresh: true})
+	if m.result.Active() || m.commandInvocation != nil {
+		t.Fatal("stale refresh event re-opened dismissed command view")
+	}
+}
+
+func TestMarketUpdateCancelsPreviousRefreshRunContext(t *testing.T) {
+	m := uiTestModel(t, nil, nil)
+	ctx, cancel := context.WithCancel(m.ctx)
+	defer cancel()
+	inv := &commandInvocation{
+		id: 9, line: "OPT", name: "OPT",
+		ctx: ctx, cancel: cancel,
+		updates:      make(chan struct{}, 1),
+		requirements: registry.TUIRequirements{RefreshOnMarketData: true},
+	}
+	firstRunCtx := inv.nextRunContext()
+	m.commandInvocation = inv
+
+	cmd := uiTestUpdate(t, m, marketUpdateMsg{id: inv.id})
+	if cmd == nil {
+		t.Fatal("marketUpdateMsg did not start refresh command")
+	}
+	if firstRunCtx.Err() == nil {
+		t.Fatal("marketUpdateMsg did not cancel previous run context")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("marketUpdateMsg canceled parent invocation context")
+	}
+	if !inv.refreshing {
+		t.Fatal("marketUpdateMsg did not mark invocation refreshing")
+	}
+	// Duplicate rapid update while refreshing is ignored.
+	if dup := uiTestUpdate(t, m, marketUpdateMsg{id: inv.id}); dup != nil {
+		t.Fatal("rapid duplicate marketUpdateMsg started overlapping refresh")
+	}
+}
+
+func TestCommandRegionWidthKeepsPromptWithinRegionAfterResize(t *testing.T) {
+	m := uiTestModel(t, nil, nil)
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
+	// First footer call activates the emoji prompt; a subsequent resize must
+	// keep the input width derived from the active prompt width.
+	_ = m.footer()
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 14})
+	footer := m.footer()
+	if got := ansi.StringWidth(footer); got > 100 {
+		t.Fatalf("footer width after resize = %d, want <= 100: %q", got, footer)
 	}
 }
