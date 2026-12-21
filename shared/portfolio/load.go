@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -26,6 +27,7 @@ type Snapshot struct {
 	WatchlistError          error
 	Status                  error
 	Revision                uint64
+	ListsRevision           uint64
 }
 
 type watchlistError struct{ error }
@@ -108,6 +110,12 @@ func load(ctx context.Context, db backend.DataBackend, previous *Snapshot) (Snap
 		}
 		if watched[symbol] || position.Pos.Shares != 0 || err != nil {
 			snapshot.Positions[symbol] = position.Pos
+		}
+	}
+	if previous != nil {
+		snapshot.ListsRevision = previous.ListsRevision
+		if !reflect.DeepEqual(previous.Lists, snapshot.Lists) {
+			snapshot.ListsRevision++
 		}
 	}
 	return snapshot, ctx.Err()

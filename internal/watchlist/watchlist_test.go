@@ -271,3 +271,48 @@ func TestWatchlistResizeAndUnknownMessages(t *testing.T) {
 		t.Fatal("unknown messages and initialization should not spawn commands")
 	}
 }
+
+func TestFrameMsgRoutesByIDAcrossReorderAndReplacement(t *testing.T) {
+	m := watchlistFixture()
+	a, b := m.rowsBySymbol["AAA"], m.rowsBySymbol["BBB"]
+	idA, idB := a.ID(), b.ID()
+	if !m.HasRow(idA) || !m.HasRow(idB) || m.HasRow(idA+idB+100) {
+		t.Fatal("rowsByID lookup out of sync after SetAssetsMsg")
+	}
+
+	// Trigger upward flashes on both AAA and BBB.
+	updatedA := *m.assetsBySymbol["AAA"]
+	updatedA.QuotePrice.Price++
+	updatedB := *m.assetsBySymbol["BBB"]
+	updatedB.QuotePrice.Price++
+	_, cmd := m.Update(UpdateAssetsMsg{updatedA, updatedB})
+	if cmd == nil {
+		t.Fatal("price change did not return flash frame commands")
+	}
+
+	// Collect both FrameMsg commands without waiting 750ms by inspecting row state via IDs.
+	frameA := row.FrameMsg{ID: idA, Generation: 1}
+	frameB := row.FrameMsg{ID: idB, Generation: 1}
+
+	// Reorder via sort change and confirm FrameMsg for AAA only clears AAA.
+	m.Update(ChangeSortMsg("value"))
+	beforeB := m.rowsBySymbol["BBB"].View()
+	if _, frameCmd := m.Update(frameA); frameCmd != nil {
+		t.Fatal("frame expiry scheduled unexpected work")
+	}
+	if m.rowsBySymbol["BBB"].View() != beforeB {
+		t.Fatal("frame for AAA affected BBB")
+	}
+
+	// Replace with filtered set that drops AAA; AAA's timer must become a no-op.
+	m.Update(SetAssetsMsg{updatedB})
+	if m.HasRow(idA) || !m.HasRow(idB) {
+		t.Fatal("replacement did not prune removed row ID")
+	}
+	if _, frameCmd := m.Update(frameA); frameCmd != nil {
+		t.Fatal("timer for removed row scheduled work")
+	}
+	if _, frameCmd := m.Update(frameB); frameCmd != nil {
+		t.Fatal("timer for remaining row scheduled unexpected work")
+	}
+}

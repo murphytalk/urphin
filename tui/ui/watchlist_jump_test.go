@@ -209,6 +209,7 @@ func TestQuickJumpScopeRefreshAndQuit(t *testing.T) {
 	}
 	next := m.snapshot
 	next.Lists = []databackend.Watchlist{{Name: "Replacement"}}
+	next.ListsRevision++
 	m.applySnapshot(next)
 	if m.jumpOpen || m.app.Settings.SelectedWatchlist != "Replacement" {
 		t.Fatal("membership refresh retained stale popup")

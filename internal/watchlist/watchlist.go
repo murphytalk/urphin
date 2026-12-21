@@ -34,6 +34,7 @@ type Model struct {
 	cellWidths     row.CellWidthsContainer
 	rows           []*row.Model
 	rowsBySymbol   map[string]*row.Model
+	rowsByID       map[int]*row.Model
 }
 
 // Visible-watchlist owner -> watchlist renderer: replace the displayed snapshot.
@@ -54,6 +55,7 @@ func NewModel(config Config) *Model {
 		assetsBySymbol: make(map[string]*c.Asset),
 		sorter:         s.NewSorter(config.Sort),
 		rowsBySymbol:   make(map[string]*row.Model),
+		rowsByID:       make(map[int]*row.Model),
 	}
 }
 
@@ -84,6 +86,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 
 		rows := make([]*row.Model, 0, len(assets))
 		rowsBySymbol := make(map[string]*row.Model, len(assets))
+		rowsByID := make(map[int]*row.Model, len(assets))
 		for _, asset := range assets {
 			r := m.rowsBySymbol[asset.Symbol]
 			if r != nil {
@@ -102,10 +105,12 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 			}
 			rows = append(rows, r)
 			rowsBySymbol[asset.Symbol] = r
+			rowsByID[r.ID()] = r
 		}
 
 		m.rows = rows
 		m.rowsBySymbol = rowsBySymbol
+		m.rowsByID = rowsByID
 		m.assets = assets
 		m.assetsBySymbol = assetsBySymbol
 		m.updateBadges()
@@ -123,8 +128,9 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 			}
 			asset := &msg[i]
 			m.assetsBySymbol[asset.Symbol] = asset
-			var cmd tea.Cmd
-			m.rowsBySymbol[asset.Symbol], cmd = r.Update(row.UpdateAssetMsg(asset))
+			updated, cmd := r.Update(row.UpdateAssetMsg(asset))
+			m.rowsBySymbol[asset.Symbol] = updated
+			m.rowsByID[updated.ID()] = updated
 			cmds = append(cmds, cmd)
 		}
 		for i, asset := range m.assets {
@@ -147,17 +153,13 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 
 	case row.FrameMsg:
 		// Row timers expire flashes through the home event loop.
-
-		var cmd tea.Cmd
-		cmds := make([]tea.Cmd, 0)
-
-		// TODO: send message to a specific row rather than all rows
-		for i, r := range m.rows {
-			m.rows[i], cmd = r.Update(msg)
-			cmds = append(cmds, cmd)
+		r := m.rowsByID[msg.ID]
+		if r == nil {
+			return m, nil
 		}
-
-		return m, tea.Batch(cmds...)
+		updated, cmd := r.Update(msg)
+		m.rowsByID[msg.ID] = updated
+		return m, cmd
 
 	case ChangeSortMsg:
 
@@ -248,6 +250,12 @@ func (m *Model) SetStyles(styles theme.Styles) {
 		r.SetStyles(styles)
 	}
 }
+
+// Empty reports whether the watchlist currently has no rendered rows.
+func (m *Model) Empty() bool { return len(m.rows) == 0 }
+
+// HasRow reports whether the watchlist currently contains the row with id.
+func (m *Model) HasRow(id int) bool { return m.rowsByID[id] != nil }
 
 // View rendering hook for bubbletea
 func (m *Model) View() string {

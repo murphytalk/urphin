@@ -307,3 +307,49 @@ func TestMergeQuoteFuturesNegativePriceIsUsableZeroIsNot(t *testing.T) {
 		t.Fatalf("futures zero-price metadata update wiped prior price: %+v", got.QuotePrice)
 	}
 }
+
+func TestListsRevisionOnlyBumpsWhenListsChange(t *testing.T) {
+	lists := []backend.Watchlist{{Name: "first", Tickers: []string{"A", "B"}}}
+	db := &testBackend{lists: lists}
+	s, err := New(t.Context(), db, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	initial, _ := s.Observe()
+
+	// Quote-only publication bumps Revision, never ListsRevision.
+	s.mu.Lock()
+	s.snapshot.Quotes = map[string]c.AssetQuote{"A": {Symbol: "A", QuotePrice: c.QuotePrice{Price: 10}}}
+	s.publishLocked()
+	s.mu.Unlock()
+	afterQuote, _ := s.Observe()
+	if afterQuote.Revision <= initial.Revision {
+		t.Fatal("quote publication did not bump Revision")
+	}
+	if afterQuote.ListsRevision != initial.ListsRevision {
+		t.Fatalf("quote publication bumped ListsRevision: %d -> %d", initial.ListsRevision, afterQuote.ListsRevision)
+	}
+
+	// Refresh with identical lists bumps Revision, never ListsRevision.
+	if err := s.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	afterSameRefresh, _ := s.Observe()
+	if afterSameRefresh.Revision <= afterQuote.Revision {
+		t.Fatal("refresh did not bump Revision")
+	}
+	if afterSameRefresh.ListsRevision != initial.ListsRevision {
+		t.Fatalf("unchanged refresh bumped ListsRevision: %d -> %d", initial.ListsRevision, afterSameRefresh.ListsRevision)
+	}
+
+	// Refresh with modified lists bumps ListsRevision.
+	db.lists = []backend.Watchlist{{Name: "first", Tickers: []string{"A", "B", "C"}}}
+	if err := s.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	afterListChange, _ := s.Observe()
+	if afterListChange.ListsRevision != initial.ListsRevision+1 {
+		t.Fatalf("changed lists gave ListsRevision=%d, want %d", afterListChange.ListsRevision, initial.ListsRevision+1)
+	}
+}
