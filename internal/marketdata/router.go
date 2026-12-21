@@ -104,7 +104,9 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 		if prevAsset.Name != "" && (source != c.QuoteSourceYahoo || update.Name == "") {
 			update.Name = prevAsset.Name
 		}
-		update.Fundamental = mergeFundamental(update.Fundamental, prevAsset.Fundamental)
+		if source != c.QuoteSourceYahoo {
+			update.Fundamental = mergeFundamental(update.Fundamental, prevAsset.Fundamental)
+		}
 		if update.QuoteExtended.MarketCap == 0 {
 			update.QuoteExtended.MarketCap = prevAsset.QuoteExtended.MarketCap
 		}
@@ -121,6 +123,10 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 		var storedFund *c.Fundamental
 		if (hadPrev && prevAsset.Fundamental != nil) || incomingFund != nil {
 			storedFund = &nextFund
+			delivered := nextFund
+			update.Fundamental = &delivered
+		} else {
+			update.Fundamental = nil
 		}
 		r.fundamentals[symbol] = c.AssetQuote{
 			Name:          update.Name,
