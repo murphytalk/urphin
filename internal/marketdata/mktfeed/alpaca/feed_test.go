@@ -1050,3 +1050,39 @@ func TestSetSymbolsKeepsStreamingWhenSnapshotIsPartial(t *testing.T) {
 		t.Errorf("quotes = %+v, want AAPL and MSFT at generation 6", quotes)
 	}
 }
+
+func TestStreamingSymbolsLifecycle(t *testing.T) {
+	stamp := time.Date(2026, time.November, 3, 14, 30, 0, 0, time.UTC)
+	snapshotClient := &fakeSnapshotClient{snapshots: snapshotsAt(map[string]float64{"AAPL": 10, "MSFT": 20}, stamp)}
+	factory, getStream := streamFactoryFor(t, func(client *fakeStreamClient) { client.symbolLimit = 1 })
+	feed := newFeedForTest(t, snapshotClient, factory, nil, nil)
+	if got := feed.StreamingSymbols(); got != nil {
+		t.Fatalf("StreamingSymbols before Start = %v, want nil", got)
+	}
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL", "MSFT"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := feed.StreamingSymbols(); !reflect.DeepEqual(got, []string{"AAPL"}) {
+		t.Fatalf("StreamingSymbols after Start = %v, want [AAPL]", got)
+	}
+	// Evict AAPL by prioritizing MSFT.
+	if err := feed.SetVisibleSymbols(context.Background(), []string{"MSFT"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := feed.StreamingSymbols(); !reflect.DeepEqual(got, []string{"MSFT"}) {
+		t.Fatalf("StreamingSymbols after eviction = %v, want [MSFT]", got)
+	}
+	// Stream termination must publish a non-nil empty slice so Service releases coverage.
+	getStream().terminated <- errors.New("connection lost")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if got := feed.StreamingSymbols(); got != nil && len(got) == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("StreamingSymbols after termination = %v, want non-nil empty slice", feed.StreamingSymbols())
+}

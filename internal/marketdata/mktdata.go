@@ -138,11 +138,11 @@ type registry struct {
 
 type Service struct {
 	extraService
-	mu             sync.RWMutex
-	priceMu        sync.RWMutex
-	prices         map[string]float64
-	fundamentals   map[string]Fundamental
-	coveredSymbols map[string]c.QuoteUpdate
+	mu              sync.RWMutex
+	priceMu         sync.RWMutex
+	prices          map[string]float64
+	coveredSymbols  map[string]c.QuoteUpdate
+	coverageChanged bool
 	registry
 	results  chan providerEvent
 	prune    chan struct{}
@@ -188,8 +188,8 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 		done:         make(chan struct{}),
 		registry: registry{state: state, subscribers: make(map[*Subscription]struct{}),
 			fxPairSet: make(map[string]struct{}), indexSet: make(map[string]struct{}), fxQuotes: make(map[string]c.AssetQuote)},
-		feeds:  make(map[c.QuoteSource]*providerRuntime),
-		prices: make(map[string]float64), fundamentals: make(map[string]Fundamental),
+		feeds:          make(map[c.QuoteSource]*providerRuntime),
+		prices:         make(map[string]float64),
 		coveredSymbols: make(map[string]c.QuoteUpdate),
 		factories:      MktFeedFactoryMap{c.QuoteSourceAlpaca: alpacaFactory},
 		router:         newRouter(quoteQueueSize),
@@ -333,11 +333,6 @@ func (o *Service) run() {
 			o.mu.Lock()
 			union := o.routingUnion()
 			o.router.prune(union)
-			for symbol := range o.fundamentals {
-				if _, subscribed := union[symbol]; !subscribed {
-					delete(o.fundamentals, symbol)
-				}
-			}
 			o.mu.Unlock()
 		case result := <-o.cleanup:
 			o.mu.Lock()
@@ -347,6 +342,7 @@ func (o *Service) run() {
 		case update := <-o.chanQuotes:
 			o.mu.Lock()
 			o.handleQuote(update.QuoteSource, update)
+			o.flushCoverageChange()
 			o.mu.Unlock()
 		case rates := <-o.chanRates:
 			o.mu.Lock()
@@ -356,6 +352,10 @@ func (o *Service) run() {
 			if err != nil {
 				slog.Error("Market-data feed error", "error", err)
 			}
+			o.mu.Lock()
+			o.syncStreamedCoverage()
+			o.flushCoverageChange()
+			o.mu.Unlock()
 		}
 	}
 }
