@@ -182,6 +182,10 @@ type feedOwner struct {
 	active     *feedMutation
 	queued     []*feedMutation
 	fresh      map[uint64]actor.Command
+	// streamable holds symbols Alpaca could snapshot. Only they join the
+	// stream subscription, so one unsupported or unquoted ticker cannot
+	// block the whole batch (P2); the rest stay logical for Yahoo fallback.
+	streamable map[string]struct{}
 }
 
 type snapshotJob struct {
@@ -250,9 +254,10 @@ func (m *MktDataFeed) run() {
 	}()
 
 	owner := feedOwner{
-		feed:   m,
-		quotes: make(map[string]quoteEntry),
-		fresh:  make(map[uint64]actor.Command),
+		feed:       m,
+		quotes:     make(map[string]quoteEntry),
+		fresh:      make(map[uint64]actor.Command),
+		streamable: make(map[string]struct{}),
 	}
 	terminal, stopCommands, pendingCommands := owner.loop()
 	m.cancel()
@@ -299,9 +304,9 @@ func (m *MktDataFeed) runSnapshotWorker() {
 		case job := <-m.snapshotJobs:
 			started := time.Now()
 			slog.Debug("Requesting Alpaca quote snapshots", "operation_id", job.operationID, "generation", job.generation, "symbol_count", len(job.symbols), "symbols", job.symbols)
-			entries, err := getQuoteEntries(job.ctx, m.snapshotClient, job.symbols)
+			entries, missing, err := getQuoteEntries(job.ctx, m.snapshotClient, job.symbols)
 			job.cancel()
-			slog.Debug("Alpaca quote snapshot request completed", "operation_id", job.operationID, "generation", job.generation, "duration", time.Since(started), "snapshot_count", len(entries), "error", err)
+			slog.Debug("Alpaca quote snapshot request completed", "operation_id", job.operationID, "generation", job.generation, "duration", time.Since(started), "snapshot_count", len(entries), "missing_count", len(missing), "error", err)
 			select {
 			case m.events <- feedEvent{kind: eventSnapshot, operationID: job.operationID, generation: job.generation, entries: entries, err: err}:
 			case <-m.ctx.Done():
@@ -630,6 +635,7 @@ func (o *feedOwner) handleSnapshot(event feedEvent) {
 		return
 	}
 	mutation.snapshot = event.entries
+	o.noteStreamable(mutation.kind == mutationStart, event.entries)
 	if mutation.kind == mutationStart {
 		o.quotes = make(map[string]quoteEntry, len(event.entries))
 		o.storeSnapshots(event.entries)
@@ -649,13 +655,38 @@ func (o *feedOwner) handleSnapshot(event feedEvent) {
 	o.beginSubscriptionChanges(mutation)
 }
 
+// noteStreamable records symbols Alpaca could snapshot so only they join the
+// stream subscription (P2). Start mutations rebuild the set; fresh snapshots
+// only add newly covered symbols.
+func (o *feedOwner) noteStreamable(rebuild bool, entries map[string]quoteEntry) {
+	if rebuild {
+		o.streamable = make(map[string]struct{}, len(entries))
+	}
+	for symbol := range entries {
+		o.streamable[symbol] = struct{}{}
+	}
+}
+
+// streamableSymbols keeps only symbols with a usable snapshot; unsupported or
+// unquoted tickers never block the stream subscription (P2).
+func (o *feedOwner) streamableSymbols(symbols []string) []string {
+	filtered := make([]string, 0, len(symbols))
+	for _, symbol := range symbols {
+		if _, ok := o.streamable[symbol]; ok {
+			filtered = append(filtered, symbol)
+		}
+	}
+	return filtered
+}
+
 func (o *feedOwner) beginSubscriptionChanges(mutation *feedMutation) {
 	mutation.stage = mutationReconcile
 	o.sendStreamJob(mutation, streamReconcile, mutation.symbols)
 }
 
 func (o *feedOwner) sendStreamJob(mutation *feedMutation, kind streamJobKind, symbols []string) {
-	job := streamJob{ctx: mutation.command.Context, visible: slices.Clone(mutation.visible), operationID: mutation.operationID, kind: kind, symbols: slices.Clone(symbols)}
+	desired, visible := o.streamableSymbols(symbols), o.streamableSymbols(mutation.visible)
+	job := streamJob{ctx: mutation.command.Context, visible: slices.Clone(visible), operationID: mutation.operationID, kind: kind, symbols: slices.Clone(desired)}
 	select {
 	case o.feed.streamJobs <- job:
 	default:
@@ -710,6 +741,7 @@ func (o *feedOwner) commitSymbols(mutation *feedMutation) {
 	removed := difference(o.symbols, mutation.symbols)
 	for _, symbol := range removed {
 		delete(o.quotes, symbol)
+		delete(o.streamable, symbol)
 	}
 	o.symbols = slices.Clone(mutation.symbols)
 	o.version = mutation.version
@@ -749,6 +781,7 @@ func (o *feedOwner) handleFreshSnapshot(event feedEvent) {
 		command.Complete(actor.Result{Generation: o.version, Err: errors.New("Alpaca snapshot superseded by symbol change")})
 		return
 	}
+	o.noteStreamable(false, event.entries)
 	o.storeSnapshots(event.entries)
 	command.Complete(actor.Result{Generation: o.version, Quotes: o.snapshotQuotes()})
 }

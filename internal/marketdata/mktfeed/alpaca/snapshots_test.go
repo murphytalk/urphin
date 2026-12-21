@@ -82,7 +82,7 @@ func TestAssetQuoteFromSnapshotFallsBackToValidQuoteMidpoint(t *testing.T) {
 	}
 }
 
-func TestGetPricesFailsWhenTickerHasNoUsableSnapshot(t *testing.T) {
+func TestGetPricesReportsMissingTickersWithPartialPrices(t *testing.T) {
 	client := &fakeSnapshotClient{
 		snapshots: map[string]*marketdata.Snapshot{
 			"AAPL": {LatestTrade: &marketdata.Trade{Price: 100}},
@@ -94,8 +94,29 @@ func TestGetPricesFailsWhenTickerHasNoUsableSnapshot(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `"GOOG"`) {
 		t.Fatalf("getPrices() error = %v, want unusable GOOG snapshot error", err)
 	}
-	if got != nil {
-		t.Errorf("getPrices() = %v, want nil prices on error", got)
+	if len(got) != 1 || got["AAPL"] != 100 {
+		t.Errorf("getPrices() = %v, want partial AAPL price", got)
+	}
+}
+
+// TestGetQuoteEntriesIsolatesMissingTickers pins the P2 split: a missing
+// snapshot only drops that ticker while the rest of the batch succeeds.
+func TestGetQuoteEntriesIsolatesMissingTickers(t *testing.T) {
+	client := &fakeSnapshotClient{
+		snapshots: map[string]*marketdata.Snapshot{
+			"AAPL": {LatestTrade: &marketdata.Trade{Price: 100}},
+		},
+	}
+
+	entries, missing, err := getQuoteEntries(context.Background(), client, []string{"AAPL", "GARBAGE"})
+	if err != nil {
+		t.Fatalf("getQuoteEntries() error = %v, want partial success", err)
+	}
+	if len(entries) != 1 || entries["AAPL"].quote.QuotePrice.Price != 100 {
+		t.Errorf("entries = %v, want AAPL only", entries)
+	}
+	if !reflect.DeepEqual(missing, []string{"GARBAGE"}) {
+		t.Errorf("missing = %v, want [GARBAGE]", missing)
 	}
 }
 
