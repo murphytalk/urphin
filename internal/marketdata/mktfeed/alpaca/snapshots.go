@@ -36,7 +36,7 @@ func NewSnapshotClient(ctx context.Context, credentials c.KeySecretCfg, feed mar
 }
 
 // GetPrices fetches one batch of Alpaca snapshots without starting a stream.
-func GetPrices(symbols []string, credentials c.KeySecretCfg) (map[string]float64, error) {
+func GetPrices(ctx context.Context, symbols []string, credentials c.KeySecretCfg) (map[string]float64, error) {
 	if len(symbols) == 0 {
 		return map[string]float64{}, nil
 	}
@@ -45,7 +45,7 @@ func GetPrices(symbols []string, credentials c.KeySecretCfg) (map[string]float64
 	}
 
 	slog.Info("Connecting to Alpaca market-data feed for one-shot snapshots", "feed", "IEX", "symbols", uniqueSymbols(symbols))
-	prices, err := getPrices(context.Background(), alpacaSnapshotClient{credentials}, symbols)
+	prices, err := getPrices(ctx, alpacaSnapshotClient{credentials}, symbols)
 	if err != nil {
 		slog.Error("Alpaca one-shot market-data snapshot request failed", "error", err)
 		return nil, err
@@ -215,15 +215,24 @@ func assetQuoteFromSnapshot(symbol string, snapshot *marketdata.Snapshot) (c.Ass
 	return assetQuote, timestamp, nil
 }
 
-// shortcut: assumes weekdays with a 9:30–16:00 ET session; use Alpaca's market clock for early-close accuracy.
-func isRegularSession(now time.Time, dailyBar *marketdata.Bar) bool {
-	if dailyBar == nil || dailyBar.Timestamp.IsZero() {
-		return false
-	}
+// newYorkLocation caches the session timezone once per process; a nil
+// location (unresolvable tzdata) keeps isRegularSession failing safely to
+// "not a regular session" instead of panicking in Time.In.
+var newYorkLocation = func() *time.Location {
 	location, err := time.LoadLocation("America/New_York")
 	if err != nil {
+		slog.Warn("America/New_York timezone unavailable; session detection disabled", "error", err)
+		return nil
+	}
+	return location
+}()
+
+// shortcut: assumes weekdays with a 9:30–16:00 ET session; use Alpaca's market clock for early-close accuracy.
+func isRegularSession(now time.Time, dailyBar *marketdata.Bar) bool {
+	if dailyBar == nil || dailyBar.Timestamp.IsZero() || newYorkLocation == nil {
 		return false
 	}
+	location := newYorkLocation
 	now = now.In(location)
 	barTime := dailyBar.Timestamp.In(location)
 	if now.Year() != barTime.Year() || now.YearDay() != barTime.YearDay() ||

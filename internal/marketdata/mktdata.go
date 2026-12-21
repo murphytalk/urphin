@@ -87,8 +87,8 @@ func YahooGetLastPrices(ctx context.Context, symbols []string, cachePath string,
 }
 
 // AlpacaGetPrices fetches one fresh Alpaca snapshot batch without starting a stream.
-func AlpacaGetPrices(symbols []string, credentials c.KeySecretCfg) (map[string]float64, error) {
-	return alpacaFeed.GetPrices(symbols, credentials)
+func AlpacaGetPrices(ctx context.Context, symbols []string, credentials c.KeySecretCfg) (map[string]float64, error) {
+	return alpacaFeed.GetPrices(ctx, symbols, credentials)
 }
 
 // ================ private implementation details ================

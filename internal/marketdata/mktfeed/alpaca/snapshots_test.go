@@ -184,3 +184,56 @@ func TestSnapshotTransportCancelsWhenOperationContextEnds(t *testing.T) {
 		t.Fatal("snapshot transport did not cancel")
 	}
 }
+
+// TestGetPricesPropagatesContextCancellation pins the E5 ctx threading: a
+// canceled request context must abort the snapshot call instead of running on
+// context.Background.
+func TestGetPricesPropagatesContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	client := &fakeSnapshotClient{entered: entered, release: release}
+	result := make(chan error, 1)
+	go func() {
+		_, err := getPrices(ctx, client, []string{"AAPL"})
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("snapshot call did not start")
+	}
+	cancel()
+	close(release)
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("getPrices() error = %v, want context canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("getPrices did not observe the canceled context")
+	}
+}
+
+func TestIsRegularSessionUsesCachedNewYorkLocation(t *testing.T) {
+	session := time.Date(2026, time.November, 3, 14, 30, 0, 0, time.UTC) // Tuesday 09:30 ET
+	bar := &marketdata.Bar{Timestamp: session, Close: 100}
+	if !isRegularSession(session, bar) {
+		t.Fatal("isRegularSession(Tuesday 09:30 ET) = false, want true")
+	}
+	afterClose := time.Date(2026, time.November, 3, 21, 0, 0, 0, time.UTC) // 16:00 ET
+	if isRegularSession(afterClose, bar) {
+		t.Error("isRegularSession(16:00 ET) = true, want false")
+	}
+	weekend := time.Date(2026, time.November, 7, 15, 0, 0, 0, time.UTC)
+	if isRegularSession(weekend, bar) {
+		t.Error("isRegularSession(Saturday) = true, want false")
+	}
+
+	original := newYorkLocation
+	newYorkLocation = nil
+	t.Cleanup(func() { newYorkLocation = original })
+	if isRegularSession(session, bar) {
+		t.Error("isRegularSession with unavailable tzdata = true, want fail-safe false")
+	}
+}
