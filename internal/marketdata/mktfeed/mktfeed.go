@@ -2,7 +2,9 @@ package mktfeed
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	c "github.com/murphytalk/urphin/internal"
@@ -42,6 +44,54 @@ type PeriodicFeed interface {
 // unknown; a non-nil empty slice releases all coverage for the source.
 type StreamSymbols interface {
 	StreamingSymbols() []string
+}
+
+// StreamCoverageNotifier lets a streaming feed wake its consumer outside the
+// shared error channel when active stream membership changes asynchronously
+// (for example, on stream termination).
+type StreamCoverageNotifier interface {
+	SetCoverageChanged(func())
+}
+
+// StreamTracker stores a streaming feed's latest acknowledged symbol set and
+// an optional change callback so feeds can expose StreamSymbols and
+// StreamCoverageNotifier without duplicating atomic plumbing.
+type StreamTracker struct {
+	symbols  atomic.Pointer[[]string]
+	onChange atomic.Pointer[func()]
+}
+
+// StreamingSymbols returns a copy of the latest acknowledged active symbols,
+// or nil if no stream state has been published yet.
+func (t *StreamTracker) StreamingSymbols() []string {
+	ptr := t.symbols.Load()
+	if ptr == nil {
+		return nil
+	}
+	return slices.Clone(*ptr)
+}
+
+// SetCoverageChanged registers a callback invoked when Publish changes the
+// acknowledged symbol set.
+func (t *StreamTracker) SetCoverageChanged(notify func()) {
+	if notify == nil {
+		t.onChange.Store(nil)
+		return
+	}
+	t.onChange.Store(&notify)
+}
+
+// Publish records symbols as the active stream set (non-nil even when empty)
+// and invokes the change callback if membership changed.
+func (t *StreamTracker) Publish(symbols []string) {
+	next := make([]string, len(symbols))
+	copy(next, symbols)
+	previous := t.symbols.Swap(&next)
+	if previous == nil || !slices.Equal(*previous, next) {
+		if notify := t.onChange.Load(); notify != nil && *notify != nil {
+			(*notify)()
+		}
+	}
 }
 
 // Capability is optional; feeds without it retain unrestricted routing for ordinary symbols.
@@ -89,10 +139,10 @@ func ClassifySymbol(symbol string) SymbolClass {
 		return SymbolCrypto
 	}
 	if index := strings.LastIndexByte(symbol, '.'); index >= 0 {
-		// Single-letter .A/..B suffixes are the US share-class convention
-		// (BRK.A, BRK.B, BF.B); every other suffix is a non-US market.
+		// .US and single-letter .A/.B suffixes denote US equities (AAPL.US,
+		// BRK.A, BRK.B, BF.B); every other suffix is a non-US market.
 		switch strings.ToUpper(symbol[index+1:]) {
-		case "A", "B":
+		case "US", "A", "B":
 			return SymbolEquity
 		default:
 			return SymbolForeign

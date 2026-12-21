@@ -20,6 +20,10 @@ type snapshotClient interface {
 
 type alpacaSnapshotClient struct{ credentials c.KeySecretCfg }
 
+var newSnapshotClient = func(credentials c.KeySecretCfg) snapshotClient {
+	return alpacaSnapshotClient{credentials}
+}
+
 func (client alpacaSnapshotClient) GetSnapshots(ctx context.Context, symbols []string, request marketdata.GetSnapshotRequest) (map[string]*marketdata.Snapshot, error) {
 	return NewSnapshotClient(ctx, client.credentials, marketdata.IEX).GetSnapshots(symbols, request)
 }
@@ -45,10 +49,10 @@ func GetPrices(ctx context.Context, symbols []string, credentials c.KeySecretCfg
 	}
 
 	slog.Info("Connecting to Alpaca market-data feed for one-shot snapshots", "feed", "IEX", "symbols", uniqueSymbols(symbols))
-	prices, err := getPrices(ctx, alpacaSnapshotClient{credentials}, symbols)
+	prices, err := getPrices(ctx, newSnapshotClient(credentials), symbols)
 	if err != nil {
 		slog.Error("Alpaca one-shot market-data snapshot request failed", "error", err)
-		return nil, err
+		return prices, err
 	}
 	slog.Info("Received Alpaca one-shot market-data snapshots", "feed", "IEX", "symbols", uniqueSymbols(symbols))
 	return prices, nil
