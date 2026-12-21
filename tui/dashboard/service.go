@@ -368,7 +368,7 @@ func (s *Service) handlePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hx := r.Header.Get("HX-Request") == "true"
-	refresh := !hx || r.URL.Query().Get("refresh") == "1"
+	refresh := r.URL.Query().Get("refresh") == "1"
 	var err error
 	if refresh {
 		err = s.Refresh(r.Context())
@@ -376,7 +376,7 @@ func (s *Service) handlePage(w http.ResponseWriter, r *http.Request) {
 	snapshot, _ := s.portfolio.Observe()
 	scope := r.URL.Query().Get("scope")
 	v, ok := s.renderSnapshot(snapshot, scope)
-	if !ok && refresh && strings.HasPrefix(scope, listPrefix) {
+	if !ok && strings.HasPrefix(scope, listPrefix) {
 		v, ok = s.renderSnapshot(snapshot, allScope)
 	}
 	if !ok {
