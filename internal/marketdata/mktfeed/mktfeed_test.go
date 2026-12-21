@@ -22,6 +22,7 @@ func TestTickerCurrency(t *testing.T) {
 func TestClassifySymbol(t *testing.T) {
 	for symbol, want := range map[string]SymbolClass{
 		"AAPL":       SymbolEquity,
+		"AAPL.US":    SymbolEquity,
 		"BRK.B":      SymbolEquity,
 		"BF.B":       SymbolEquity,
 		"BRK.A":      SymbolEquity,

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/alpacahq/alpaca-trade-api-go/v3/marketdata"
@@ -78,7 +77,7 @@ type MktDataFeed struct {
 	streamJobs   chan streamJob
 	done         chan struct{}
 	terminal     actor.Result
-	streamed     atomic.Pointer[[]string]
+	streamed     mktfeed.StreamTracker
 }
 
 func (m *MktDataFeed) SupportsCurrency(currency string) bool { return currency == "USD" }
@@ -88,27 +87,18 @@ func (*MktDataFeed) SupportIndex() bool                      { return false }
 // StreamingSymbols returns the last server-acknowledged active stream set.
 // nil means no stream reconcile has reported yet; a non-nil empty slice means
 // no symbols are actively streamed.
-func (m *MktDataFeed) StreamingSymbols() []string {
-	ptr := m.streamed.Load()
-	if ptr == nil {
-		return nil
-	}
-	return slices.Clone(*ptr)
-}
+func (m *MktDataFeed) StreamingSymbols() []string { return m.streamed.StreamingSymbols() }
 
-func (m *MktDataFeed) publishStreamed(symbols []string) {
-	var copySlice []string
-	if len(symbols) > 0 {
-		copySlice = slices.Clone(symbols)
-	} else {
-		copySlice = []string{}
-	}
-	m.streamed.Store(&copySlice)
-}
+// SetCoverageChanged registers a callback invoked when active stream
+// membership changes so the service wakes even when chanError is full.
+func (m *MktDataFeed) SetCoverageChanged(notify func()) { m.streamed.SetCoverageChanged(notify) }
+
+func (m *MktDataFeed) publishStreamed(symbols []string) { m.streamed.Publish(symbols) }
 
 var _ mktfeed.MktDataFeed = (*MktDataFeed)(nil)
 var _ mktfeed.VisibilityFeed = (*MktDataFeed)(nil)
 var _ mktfeed.StreamSymbols = (*MktDataFeed)(nil)
+var _ mktfeed.StreamCoverageNotifier = (*MktDataFeed)(nil)
 
 func NewMktDataFeed(config Config) (*MktDataFeed, error) {
 	if config.Credentials.Key == "" || config.Credentials.Secret == "" {
@@ -735,9 +725,20 @@ func (o *feedOwner) handleStreamResult(event feedEvent) {
 		// dropped at handleQuote (C6).
 		o.adoptStreamApplied(mutation, event.applied)
 	}
+	// streamConnected is true once runStreamWorker holds a live client: a
+	// succeeded connect, or any reconcile (which only runs after connect).
+	// Keep lifecycle as feedStarted so later SetSymbols calls reconcile the
+	// live stream instead of taking the feedNew branch.
+	streamConnected := (mutation.stage == mutationConnect && event.streamKind == streamConnect && event.err == nil) ||
+		(mutation.stage == mutationReconcile && event.streamKind == streamReconcile)
 	if err := mutation.command.Context.Err(); err != nil {
 		if mutation.kind == mutationStart {
-			o.lifecycle = feedNew
+			if streamConnected {
+				o.lifecycle = feedStarted
+				o.generation++
+			} else {
+				o.lifecycle = feedNew
+			}
 		}
 		o.finishMutation(err)
 		return
@@ -754,7 +755,8 @@ func (o *feedOwner) handleStreamResult(event feedEvent) {
 	if mutation.stage == mutationReconcile && event.streamKind == streamReconcile {
 		if event.err != nil {
 			if mutation.kind == mutationStart {
-				o.lifecycle = feedNew
+				o.lifecycle = feedStarted
+				o.generation++
 			}
 			o.finishMutation(fmt.Errorf("reconcile Alpaca quote stream: %w", event.err))
 			return

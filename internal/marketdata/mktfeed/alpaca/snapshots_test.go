@@ -99,6 +99,44 @@ func TestGetPricesReportsMissingTickersWithPartialPrices(t *testing.T) {
 	}
 }
 
+func TestExportedGetPricesReturnsPartialPricesAndPropagatesContext(t *testing.T) {
+	original := newSnapshotClient
+	t.Cleanup(func() { newSnapshotClient = original })
+
+	client := &fakeSnapshotClient{
+		snapshots: map[string]*marketdata.Snapshot{
+			"AAPL": {LatestTrade: &marketdata.Trade{Price: 100}},
+			"GOOG": {LatestQuote: &marketdata.Quote{BidPrice: 0, AskPrice: 0}},
+		},
+	}
+	newSnapshotClient = func(c.KeySecretCfg) snapshotClient { return client }
+
+	creds := c.KeySecretCfg{Key: "test-key", Secret: "test-secret"}
+	got, err := GetPrices(context.Background(), []string{"AAPL", "GOOG"}, creds)
+	if err == nil || !strings.Contains(err.Error(), `"GOOG"`) {
+		t.Fatalf("GetPrices() error = %v, want missing GOOG error", err)
+	}
+	if len(got) != 1 || got["AAPL"] != 100 {
+		t.Errorf("GetPrices() = %v, want partial AAPL price", got)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	newSnapshotClient = func(c.KeySecretCfg) snapshotClient {
+		return &fakeSnapshotClient{entered: entered, release: release}
+	}
+	prices, err := GetPrices(canceledCtx, []string{"AAPL"}, creds)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetPrices(canceled) error = %v, want context.Canceled", err)
+	}
+	if prices != nil {
+		t.Errorf("GetPrices(canceled) prices = %v, want nil", prices)
+	}
+}
+
 // TestGetQuoteEntriesIsolatesMissingTickers pins the P2 split: a missing
 // snapshot only drops that ticker while the rest of the batch succeeds.
 func TestGetQuoteEntriesIsolatesMissingTickers(t *testing.T) {

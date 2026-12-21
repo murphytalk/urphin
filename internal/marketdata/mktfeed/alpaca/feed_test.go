@@ -935,8 +935,10 @@ func TestCanceledReconcileAdoptsAppliedStreamState(t *testing.T) {
 		"MSFT": {quote: c.AssetQuote{Symbol: "MSFT", QuoteSource: c.QuoteSourceAlpaca}},
 	}
 	updates := make(chan c.QuoteUpdate, 2)
+	outbound := mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](updates, nil)
+	t.Cleanup(outbound.Close)
 	owner := feedOwner{
-		feed:      &MktDataFeed{outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](updates, nil)},
+		feed:      &MktDataFeed{outbound: outbound},
 		lifecycle: feedStarted, symbols: []string{"MSFT"}, version: 5,
 		quotes: map[string]quoteEntry{"MSFT": {quote: c.AssetQuote{Symbol: "MSFT", QuoteSource: c.QuoteSourceAlpaca}}},
 		active: &feedMutation{command: command, operationID: 3, kind: mutationSetSymbols, stage: mutationReconcile,
@@ -962,6 +964,60 @@ func TestCanceledReconcileAdoptsAppliedStreamState(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("live tick for applied symbol was dropped after cancellation (C6)")
 	}
+}
+
+func TestCanceledStartAfterConnectOrReconcileKeepsStartedLifecycle(t *testing.T) {
+	t.Run("connect succeeded before cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		command := actor.NewCommand(ctx, 1, actor.Start, nil, 0)
+		owner := feedOwner{
+			feed:      &MktDataFeed{},
+			lifecycle: feedStarting,
+			active:    &feedMutation{command: command, operationID: 1, kind: mutationStart, stage: mutationConnect},
+		}
+		cancel()
+		owner.handleStreamResult(feedEvent{operationID: 1, streamKind: streamConnect})
+		if owner.active != nil {
+			t.Fatal("canceled Start mutation stayed active")
+		}
+		if owner.lifecycle != feedStarted {
+			t.Fatalf("lifecycle = %v, want feedStarted after connected stream", owner.lifecycle)
+		}
+		if owner.generation != 1 {
+			t.Fatalf("generation = %d, want 1", owner.generation)
+		}
+	})
+
+	t.Run("reconcile applied before cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		command := actor.NewCommand(ctx, 2, actor.Start, nil, 0)
+		aapl := c.AssetQuote{Symbol: "AAPL", QuoteSource: c.QuoteSourceAlpaca}
+		aapl.QuotePrice.Price = 100
+		owner := feedOwner{
+			feed:      &MktDataFeed{},
+			lifecycle: feedStarting,
+			quotes:    map[string]quoteEntry{},
+			active: &feedMutation{
+				command: command, operationID: 2, kind: mutationStart, stage: mutationReconcile,
+				symbols:  []string{"AAPL"},
+				snapshot: map[string]quoteEntry{"AAPL": {quote: aapl}},
+			},
+		}
+		cancel()
+		owner.handleStreamResult(feedEvent{operationID: 2, streamKind: streamReconcile, applied: []string{"AAPL"}})
+		if owner.active != nil {
+			t.Fatal("canceled Start mutation stayed active")
+		}
+		if owner.lifecycle != feedStarted {
+			t.Fatalf("lifecycle = %v, want feedStarted after applied reconcile", owner.lifecycle)
+		}
+		if owner.generation != 1 {
+			t.Fatalf("generation = %d, want 1", owner.generation)
+		}
+		if got := owner.feed.StreamingSymbols(); !reflect.DeepEqual(got, []string{"AAPL"}) {
+			t.Fatalf("StreamingSymbols() = %v, want [AAPL]", got)
+		}
+	})
 }
 
 // TestPartialSubscribeFailureKeepsStreamingAppliedSymbols pins the C6 fix
