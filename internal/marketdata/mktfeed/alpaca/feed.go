@@ -229,7 +229,10 @@ type feedEvent struct {
 	streamKind  streamJobKind
 	quote       stream.Quote
 	entries     map[string]quoteEntry
-	err         error
+	// applied is the server-acknowledged subscription set after a stream
+	// reconcile; nil when the worker did not touch the live stream (C6).
+	applied []string
+	err     error
 }
 
 func combineContexts(parent, operation context.Context) (context.Context, context.CancelFunc) {
@@ -339,13 +342,13 @@ func (m *MktDataFeed) runStreamWorker() {
 				return
 			case job := <-m.streamJobs:
 				if job.kind == streamConnect {
-					m.sendStreamResult(job, nil)
+					m.sendStreamResult(job, nil, nil)
 				} else {
 					started := time.Now()
 					slog.Debug("Reconciling Alpaca quote stream subscriptions", "operation_id", job.operationID, "symbol_count", len(job.symbols), "symbols", job.symbols)
 					err := subscriptions.Reconcile(job.ctx, job.symbols, job.visible)
 					slog.Debug("Alpaca quote stream subscription reconciliation completed", "operation_id", job.operationID, "duration", time.Since(started), "error", err)
-					m.sendStreamResult(job, err)
+					m.sendStreamResult(job, err, subscriptions.Applied())
 				}
 			}
 			continue
@@ -356,7 +359,7 @@ func (m *MktDataFeed) runStreamWorker() {
 			return
 		case job := <-m.streamJobs:
 			if job.kind != streamConnect {
-				m.sendStreamResult(job, errors.New("Alpaca quote stream is not connected"))
+				m.sendStreamResult(job, errors.New("Alpaca quote stream is not connected"), nil)
 				continue
 			}
 			callbacks = streamCallbacks{
@@ -377,7 +380,7 @@ func (m *MktDataFeed) runStreamWorker() {
 			slog.Debug("Alpaca quote stream connection completed", "operation_id", job.operationID, "duration", time.Since(started), "symbol_count", len(job.symbols), "error", err)
 			if err != nil {
 				client = nil
-				m.sendStreamResult(job, err)
+				m.sendStreamResult(job, err, nil)
 				continue
 			}
 			subscriptions = streaming.New("alpaca", streaming.Operations{
@@ -387,14 +390,14 @@ func (m *MktDataFeed) runStreamWorker() {
 				Unsubscribe: func(ctx context.Context, symbols []string) error { return client.UnsubscribeFromQuotes(symbols...) },
 				IsLimit:     func(err error) bool { return errors.Is(err, stream.ErrSymbolLimitExceeded) },
 			})
-			m.sendStreamResult(job, nil)
+			m.sendStreamResult(job, nil, nil)
 		}
 	}
 }
 
-func (m *MktDataFeed) sendStreamResult(job streamJob, err error) {
+func (m *MktDataFeed) sendStreamResult(job streamJob, err error, applied []string) {
 	select {
-	case m.events <- feedEvent{kind: eventStreamResult, operationID: job.operationID, streamKind: job.kind, err: err}:
+	case m.events <- feedEvent{kind: eventStreamResult, operationID: job.operationID, streamKind: job.kind, applied: applied, err: err}:
 	case <-m.ctx.Done():
 	}
 }
@@ -699,6 +702,13 @@ func (o *feedOwner) handleStreamResult(event feedEvent) {
 	if mutation == nil || mutation.operationID != event.operationID {
 		return
 	}
+	if mutation.stage == mutationReconcile && event.streamKind == streamReconcile && event.applied != nil {
+		// The stream worker already mutated the live WebSocket before this
+		// result; adopt what the server actually acknowledged even when the
+		// caller gives up, so incoming ticks for subscribed symbols are not
+		// dropped at handleQuote (C6).
+		o.adoptStreamApplied(mutation, event.applied)
+	}
 	if err := mutation.command.Context.Err(); err != nil {
 		if mutation.kind == mutationStart {
 			o.lifecycle = feedNew
@@ -733,6 +743,24 @@ func (o *feedOwner) handleStreamResult(event feedEvent) {
 			o.finishMutation(nil)
 		default:
 			o.commitSymbols(mutation)
+		}
+	}
+}
+
+// adoptStreamApplied aligns owner state with the server-acknowledged stream
+// set: every applied symbol joins the logical set and its snapshot entry
+// becomes the live-quote template, so ticks keep flowing after a canceled or
+// partially failed reconcile (C6).
+func (o *feedOwner) adoptStreamApplied(mutation *feedMutation, applied []string) {
+	for _, symbol := range applied {
+		if !contains(o.symbols, symbol) {
+			o.symbols = append(o.symbols, symbol)
+			slices.Sort(o.symbols)
+		}
+		if _, exists := o.quotes[symbol]; !exists {
+			if entry, ok := mutation.snapshot[symbol]; ok {
+				o.quotes[symbol] = entry
+			}
 		}
 	}
 }

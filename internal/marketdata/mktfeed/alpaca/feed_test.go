@@ -12,6 +12,7 @@ import (
 	"github.com/alpacahq/alpaca-trade-api-go/v3/marketdata"
 	"github.com/alpacahq/alpaca-trade-api-go/v3/marketdata/stream"
 	c "github.com/murphytalk/urphin/internal"
+	"github.com/murphytalk/urphin/internal/marketdata/mktfeed"
 	"github.com/murphytalk/urphin/internal/marketdata/mktfeed/actor"
 )
 
@@ -916,6 +917,99 @@ func TestCanceledVisibilityResultDoesNotCommitPriority(t *testing.T) {
 	owner.handleStreamResult(feedEvent{operationID: 11, streamKind: streamReconcile})
 	if !reflect.DeepEqual(owner.visible, []string{"A"}) || owner.active != nil || owner.version != 7 {
 		t.Fatalf("canceled visibility committed: %+v", owner)
+	}
+}
+
+// TestCanceledReconcileAdoptsAppliedStreamState pins the C6 owner-side fix:
+// when the caller cancels after the stream worker already subscribed symbols
+// server-side, the owner still adopts the acknowledged set so incoming live
+// quotes are not dropped at handleQuote.
+func TestCanceledReconcileAdoptsAppliedStreamState(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	command := actor.NewCommand(ctx, 3, actor.SetSymbols, []string{"AAPL", "MSFT"}, 9)
+	stamp := time.Date(2026, time.November, 3, 10, 0, 0, 0, time.UTC)
+	aaplSnapshot := c.AssetQuote{Symbol: "AAPL", QuoteSource: c.QuoteSourceAlpaca}
+	aaplSnapshot.QuotePrice.Price = 100
+	snapshot := map[string]quoteEntry{
+		"AAPL": {quote: aaplSnapshot},
+		"MSFT": {quote: c.AssetQuote{Symbol: "MSFT", QuoteSource: c.QuoteSourceAlpaca}},
+	}
+	updates := make(chan c.QuoteUpdate, 2)
+	owner := feedOwner{
+		feed: &MktDataFeed{outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](updates, nil)},
+		lifecycle: feedStarted, symbols: []string{"MSFT"}, version: 5,
+		quotes: map[string]quoteEntry{"MSFT": {quote: c.AssetQuote{Symbol: "MSFT", QuoteSource: c.QuoteSourceAlpaca}}},
+		active: &feedMutation{command: command, operationID: 3, kind: mutationSetSymbols, stage: mutationReconcile,
+			symbols: []string{"AAPL", "MSFT"}, version: 9, snapshot: snapshot},
+	}
+	cancel()
+	owner.handleStreamResult(feedEvent{operationID: 3, streamKind: streamReconcile, applied: []string{"AAPL", "MSFT"}})
+	if owner.active != nil {
+		t.Fatal("canceled mutation stayed active")
+	}
+	if !contains(owner.symbols, "AAPL") {
+		t.Fatalf("symbols = %v; canceled reconcile dropped the applied symbol", owner.symbols)
+	}
+	if entry, ok := owner.quotes["AAPL"]; !ok || entry.quote.QuotePrice.Price != 100 {
+		t.Fatalf("quotes[AAPL] = %+v (exists %t); snapshot template missing", entry, ok)
+	}
+	owner.handleQuote(stream.Quote{Symbol: "AAPL", BidPrice: 110, AskPrice: 112, Timestamp: stamp.Add(time.Second)})
+	select {
+	case update := <-updates:
+		if update.Symbol != "AAPL" || update.QuotePrice.Price != 111 {
+			t.Fatalf("live tick after cancel = %+v, want AAPL at 111", update)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("live tick for applied symbol was dropped after cancellation (C6)")
+	}
+}
+
+// TestPartialSubscribeFailureKeepsStreamingAppliedSymbols pins the C6 fix
+// end to end: a partially failed reconcile (some batches acknowledged, a
+// later one rejected) must still stream the acknowledged symbols even though
+// SetSymbols reported an error.
+func TestPartialSubscribeFailureKeepsStreamingAppliedSymbols(t *testing.T) {
+	stamp := time.Date(2026, time.November, 3, 10, 0, 0, 0, time.UTC)
+	snapshotClient := &fakeSnapshotClient{snapshots: snapshotsAt(map[string]float64{"AAPL": 10, "MSFT": 20, "NVDA": 30}, stamp)}
+	factory, getStream := streamFactoryFor(t, func(client *fakeStreamClient) { client.symbolLimit = 2 })
+	updates := make(chan c.QuoteUpdate, 4)
+	feed := newFeedForTest(t, snapshotClient, factory, updates, nil)
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	getStream().mu.Lock()
+	// The fake pops one entry per SubscribeToQuotes call before its limit
+	// check: batch [MSFT NVDA] hits the limit (nil), the [MSFT] split applies
+	// (nil), and the [NVDA] split fails.
+	getStream().subscribeErrors = []error{nil, nil, errors.New("subscribe failed")}
+	getStream().mu.Unlock()
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL", "MSFT", "NVDA"}, 2); err == nil || !strings.Contains(err.Error(), "subscribe failed") {
+		t.Fatalf("SetSymbols() error = %v, want subscribe failure", err)
+	}
+	client := getStream()
+	if !reflect.DeepEqual(client.currentSymbols(), []string{"AAPL", "MSFT"}) {
+		t.Fatalf("acknowledged subscriptions = %v, want [AAPL MSFT]", client.currentSymbols())
+	}
+	client.mu.Lock()
+	client.subscribeErrors = nil
+	client.mu.Unlock()
+	client.callbacks.quote(stream.Quote{Symbol: "MSFT", BidPrice: 20, AskPrice: 22, Timestamp: stamp.Add(time.Second)})
+	select {
+	case update := <-updates:
+		if update.Symbol != "MSFT" {
+			t.Fatalf("update = %+v, want MSFT", update)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("applied symbol MSFT stopped streaming after partial failure (C6)")
+	}
+	client.callbacks.quote(stream.Quote{Symbol: "NVDA", BidPrice: 30, AskPrice: 32, Timestamp: stamp.Add(time.Second)})
+	select {
+	case update := <-updates:
+		t.Fatalf("unexpected update for unapplied symbol: %+v", update)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 
