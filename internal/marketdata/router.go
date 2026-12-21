@@ -79,7 +79,7 @@ func (r *router) accept(source c.QuoteSource, update c.QuoteUpdate, symbol strin
 			}
 			pending := r.pending[source][update.Generation]
 			if existing, coalesce := pending[symbol]; coalesce {
-				pending[symbol] = mergePendingUpdates(existing, update)
+				pending[symbol] = mergePendingUpdates(existing, update.Clone())
 			} else if len(pending) < r.capacity {
 				pending[symbol] = update.Clone()
 			} else {

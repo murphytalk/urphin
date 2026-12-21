@@ -1709,16 +1709,34 @@ func TestFullSubscriptionQueuePreservesPriceWithNewMetadata(t *testing.T) {
 }
 
 // A metadata-only update coalesced behind a priced tick inherits the price
-// but must keep the highest revision: a revision inherited as 0 would disable
-// the downstream accept stale gate for the merged update. Tested directly on
-// the merge hook because mailbox pump scheduling cannot force coalescing
-// deterministically.
+// and preserves the highest revision, Fundamental, and QuoteExtended gaps:
+// losing revision to 0 would disable downstream stale gates, and dropping
+// Fundamental/QuoteExtended would blank earlier metadata on coalescing.
+// Tested directly on the merge hook because mailbox pump scheduling cannot
+// force coalescing deterministically.
 func TestMailboxMergeKeepsHighestRevisionBehindPricedTick(t *testing.T) {
-	priced := c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 101}}, 0, 1724000000)
-	metadata := c.QuoteUpdate{Symbol: "AAPL", Name: "Apple", QuoteSource: c.QuoteSourceYahoo}
+	priced := c.NewQuoteUpdate(c.AssetQuote{
+		Symbol:        "AAPL",
+		QuoteSource:   c.QuoteSourceAlpaca,
+		QuotePrice:    c.QuotePrice{Price: 101},
+		Fundamental:   &c.Fundamental{Ticker: "AAPL", Sector: "Tech", FiftyTwoWeekHigh: 200},
+		QuoteExtended: c.QuoteExtended{MarketCap: 3000, Volume: 500},
+	}, 0, 1724000000)
+	metadata := c.QuoteUpdate{
+		Symbol:      "AAPL",
+		Name:        "Apple",
+		QuoteSource: c.QuoteSourceYahoo,
+		Fundamental: &c.Fundamental{Industry: "Hardware"},
+	}
 	got := mergeCoalescedQuoteUpdates(priced, metadata)
 	if got.Name != "Apple" || got.QuotePrice == nil || got.QuotePrice.Price != 101 || got.Revision != 1724000000 {
 		t.Fatalf("merged mailbox update = %+v, want Apple with price 101 at revision 1724000000", got)
+	}
+	if got.Fundamental == nil || got.Fundamental.Sector != "Tech" || got.Fundamental.Industry != "Hardware" || got.Fundamental.FiftyTwoWeekHigh != 200 {
+		t.Fatalf("merged Fundamental = %+v, want merged Sector/Industry/52wHigh", got.Fundamental)
+	}
+	if got.QuoteExtended != (c.QuoteExtended{MarketCap: 3000, Volume: 500}) {
+		t.Fatalf("merged QuoteExtended = %+v, want MarketCap=3000 Volume=500", got.QuoteExtended)
 	}
 }
 
