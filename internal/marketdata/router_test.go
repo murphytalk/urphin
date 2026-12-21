@@ -113,13 +113,51 @@ func TestRouterPendingMergePreservesMetadataAndPrice(t *testing.T) {
 	if _, ok := r.accept(c.QuoteSourceAlpaca, priced, "AAPL", 3); ok {
 		t.Fatal("future generation accepted early")
 	}
-	metadataOnly := c.QuoteUpdate{Symbol: "AAPL", Name: "Apple", Generation: 2}
+	metadataOnly := c.QuoteUpdate{
+		Symbol: "AAPL", Name: "Apple", Generation: 2,
+		Fundamental:   &c.Fundamental{Ticker: "AAPL", Sector: "Tech"},
+		QuoteExtended: c.QuoteExtended{MarketCap: 1000, Volume: 200},
+	}
 	if _, ok := r.accept(c.QuoteSourceAlpaca, metadataOnly, "AAPL", 3); ok {
 		t.Fatal("future generation accepted early")
 	}
 	ready := r.setGeneration(c.QuoteSourceAlpaca, 2)
-	if len(ready) != 1 || ready[0].Name != "Apple" || ready[0].QuotePrice == nil || ready[0].QuotePrice.Price != 100 || ready[0].Revision != 5 {
-		t.Fatalf("merged pending update = %+v, want Apple with price 100", ready)
+	if len(ready) != 1 || ready[0].Name != "Apple" || ready[0].QuotePrice == nil || ready[0].QuotePrice.Price != 100 ||
+		ready[0].Revision != 5 || ready[0].Fundamental == nil || ready[0].Fundamental.Sector != "Tech" ||
+		ready[0].QuoteExtended != (c.QuoteExtended{MarketCap: 1000, Volume: 200}) {
+		t.Fatalf("merged pending update (metadata behind priced) = %+v", ready)
+	}
+
+	// Reverse order: priced update arriving behind metadata-only preserves metadata.
+	r2 := newRouter(0)
+	if _, ok := r2.accept(c.QuoteSourceAlpaca, metadataOnly, "AAPL", 3); ok {
+		t.Fatal("future generation accepted early")
+	}
+	if _, ok := r2.accept(c.QuoteSourceAlpaca, priced, "AAPL", 3); ok {
+		t.Fatal("future generation accepted early")
+	}
+	ready = r2.setGeneration(c.QuoteSourceAlpaca, 2)
+	if len(ready) != 1 || ready[0].Name != "Apple" || ready[0].QuotePrice == nil || ready[0].QuotePrice.Price != 100 ||
+		ready[0].Revision != 5 || ready[0].Fundamental == nil || ready[0].Fundamental.Sector != "Tech" ||
+		ready[0].QuoteExtended != (c.QuoteExtended{MarketCap: 1000, Volume: 200}) {
+		t.Fatalf("merged pending update (priced behind metadata) = %+v", ready)
+	}
+}
+
+func TestRouterPendingCoalesceClonesIncomingPrice(t *testing.T) {
+	r := newRouter(0)
+	first := c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 100}}, 2, 1)
+	if _, ok := r.accept(c.QuoteSourceAlpaca, first, "AAPL", 3); ok {
+		t.Fatal("future generation accepted early")
+	}
+	second := c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 105}}, 2, 2)
+	if _, ok := r.accept(c.QuoteSourceAlpaca, second, "AAPL", 3); ok {
+		t.Fatal("future generation accepted early")
+	}
+	second.QuotePrice.Price = 999
+	ready := r.setGeneration(c.QuoteSourceAlpaca, 2)
+	if len(ready) != 1 || ready[0].QuotePrice == nil || ready[0].QuotePrice.Price != 105 {
+		t.Fatalf("replayed price = %+v, want isolated copy 105", ready)
 	}
 }
 

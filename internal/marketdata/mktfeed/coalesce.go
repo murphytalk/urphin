@@ -45,8 +45,8 @@ func (q *CoalescingQueue[K, V]) Deliver(key K, value V) {
 		q.mu.Unlock()
 		return
 	}
-	if q.merge != nil {
-		value = q.merge(q.pending[key], value)
+	if existing, ok := q.pending[key]; ok && q.merge != nil {
+		value = q.merge(existing, value)
 	}
 	q.pending[key] = value
 	q.mu.Unlock()

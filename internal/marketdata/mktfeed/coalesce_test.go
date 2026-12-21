@@ -65,6 +65,36 @@ func TestCoalescingQueueMergeHookCombinesUndeliveredValues(t *testing.T) {
 	}
 }
 
+func TestCoalescingQueueMergeHookRunsOnlyWhenKeyIsPending(t *testing.T) {
+	calls := 0
+	var gotExisting, gotIncoming int
+	queue := NewCoalescingQueue[string, int](nil, func(existing, incoming int) int {
+		calls++
+		gotExisting, gotIncoming = existing, incoming
+		return existing + incoming
+	})
+	t.Cleanup(queue.Close)
+
+	queue.Deliver("A", 10)
+	if calls != 0 {
+		t.Fatalf("first Deliver called merge %d times, want 0", calls)
+	}
+	queue.Deliver("A", 5)
+	if calls != 1 || gotExisting != 10 || gotIncoming != 5 {
+		t.Fatalf("second Deliver merge = (%d calls, existing=%d, incoming=%d), want (1, 10, 5)", calls, gotExisting, gotIncoming)
+	}
+	output := make(chan int, 1)
+	queue.SetOutput(output)
+	select {
+	case got := <-output:
+		if got != 15 {
+			t.Fatalf("merged value = %d, want 15", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("merged value was not delivered")
+	}
+}
+
 // The pump is the only sender, so a reader consuming while a writer delivers
 // must observe a non-decreasing value sequence per key: coalescing drops
 // superseded values before they reach the channel.
