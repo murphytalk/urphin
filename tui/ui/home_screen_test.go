@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -553,7 +554,7 @@ func TestModelFooterIsSingleLineUTF8SafeAndPrioritizesQuitAtEveryWidth(t *testin
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			uiTestUpdate(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
 			footer := m.footer()
-			if !utf8.ValidString(footer) || strings.ContainsAny(footer, "\r\n") || (width < 80 && ansi.StringWidth(footer) > width) || (width >= 80 && ansi.StringWidth(footer) > width+3) {
+			if !utf8.ValidString(footer) || strings.ContainsAny(footer, "\r\n") || ansi.StringWidth(footer) > width {
 				t.Fatalf("footer width %d rendered %d: %q", width, ansi.StringWidth(footer), footer)
 			}
 			if width >= ansi.StringWidth("F10/^C/^D Exit · Yahoo · 🔴 Dashboard") && !strings.HasPrefix(footer, "F10") {
@@ -1045,13 +1046,198 @@ func TestMarketUpdateCancelsPreviousRefreshRunContext(t *testing.T) {
 
 func TestCommandRegionWidthKeepsPromptWithinRegionAfterResize(t *testing.T) {
 	m := uiTestModel(t, nil, nil)
+	for _, width := range []int{80, 100, 110, 120} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			uiTestUpdate(t, m, tea.WindowSizeMsg{Width: width, Height: 12})
+			// First footer call activates the emoji prompt; a subsequent resize must
+			// keep the input width derived from the active prompt width.
+			_ = m.footer()
+			uiTestUpdate(t, m, tea.WindowSizeMsg{Width: width, Height: 14})
+			if got, want := ansi.StringWidth(m.commandInput.View()), m.commandRegionWidth(); got > want {
+				t.Fatalf("command input width = %d, want <= region %d", got, want)
+			}
+			footer := m.footer()
+			if got := ansi.StringWidth(footer); got > width {
+				t.Fatalf("footer width after resize = %d, want <= %d: %q", got, width, footer)
+			}
+		})
+	}
+}
+
+func TestFrameMsgSkipsRefreshForMissingAndStaleRowFrames(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "Main", Tickers: []string{"AAPL"}}}, nil)
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
-	// First footer call activates the emoji prompt; a subsequent resize must
-	// keep the input width derived from the active prompt width.
-	_ = m.footer()
-	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 14})
-	footer := m.footer()
-	if got := ansi.StringWidth(footer); got > 100 {
-		t.Fatalf("footer width after resize = %d, want <= 100: %q", got, footer)
+	uiTestUpdate(t, m, QuoteBatchMsg{c.NewQuoteUpdate(c.AssetQuote{
+		Symbol: "AAPL", Class: c.AssetClassStock, Currency: c.Currency{FromCurrencyCode: "USD"},
+		QuotePrice: c.QuotePrice{Price: 100},
+	}, 0, 1)})
+	// Advance flash generation from 1 to 2.
+	frame1Cmd := uiTestUpdate(t, m, QuoteBatchMsg{c.NewQuoteUpdate(c.AssetQuote{
+		Symbol: "AAPL", Class: c.AssetClassStock, Currency: c.Currency{FromCurrencyCode: "USD"},
+		QuotePrice: c.QuotePrice{Price: 101},
+	}, 0, 2)})
+	if frame1Cmd == nil {
+		t.Fatal("first price change did not schedule flash frame")
+	}
+	frame2Cmd := uiTestUpdate(t, m, QuoteBatchMsg{c.NewQuoteUpdate(c.AssetQuote{
+		Symbol: "AAPL", Class: c.AssetClassStock, Currency: c.Currency{FromCurrencyCode: "USD"},
+		QuotePrice: c.QuotePrice{Price: 102},
+	}, 0, 3)})
+	if frame2Cmd == nil {
+		t.Fatal("second price change did not schedule flash frame")
+	}
+	var idA int
+	for candidate := 1; candidate < 100000; candidate++ {
+		if m.watchlist.HasRow(candidate) {
+			idA = candidate
+			break
+		}
+	}
+	if idA == 0 {
+		t.Fatal("could not locate row ID for AAPL")
+	}
+
+	// Initial row starts at generation 0; first quote (unavailable->100) bumps to 1,
+	// 100->101 bumps to 2, and 101->102 bumps to 3.
+	m.viewport.SetContent("SENTINEL")
+	// Unknown row ID must skip refreshContent.
+	uiTestUpdate(t, m, row.FrameMsg{ID: idA + 999, Generation: 3})
+	if got := m.viewport.GetContent(); got != "SENTINEL" {
+		t.Fatalf("missing row FrameMsg refreshed viewport: %q", got)
+	}
+	// Superseded generation on existing active row must skip refreshContent.
+	uiTestUpdate(t, m, row.FrameMsg{ID: idA, Generation: 2})
+	if got := m.viewport.GetContent(); got != "SENTINEL" {
+		t.Fatalf("stale row FrameMsg refreshed viewport: %q", got)
+	}
+	// Current generation on existing active row must refresh viewport.
+	uiTestUpdate(t, m, row.FrameMsg{ID: idA, Generation: 3})
+	if got := m.viewport.GetContent(); got == "SENTINEL" {
+		t.Fatal("active row FrameMsg did not refresh viewport")
+	}
+	// Already-expired generation must skip refreshContent.
+	m.viewport.SetContent("SENTINEL")
+	uiTestUpdate(t, m, row.FrameMsg{ID: idA, Generation: 3})
+	if got := m.viewport.GetContent(); got != "SENTINEL" {
+		t.Fatalf("expired row FrameMsg refreshed viewport: %q", got)
+	}
+}
+
+func TestMarketUpdateCallbackSkipsCanceledRunContext(t *testing.T) {
+	m := uiTestModel(t, nil, nil)
+	ctx, cancel := context.WithCancel(m.ctx)
+	defer cancel()
+	inv := &commandInvocation{
+		id: 11, line: "OPT", name: "OPT",
+		ctx: ctx, cancel: cancel,
+		updates:      make(chan struct{}, 1),
+		requirements: registry.TUIRequirements{RefreshOnMarketData: true},
+	}
+	firstRunCtx := inv.nextRunContext()
+	onUpdate := marketUpdateCallback(inv, firstRunCtx)
+
+	onUpdate()
+	if len(inv.updates) != 1 {
+		t.Fatalf("active run callback queued %d updates, want 1", len(inv.updates))
+	}
+	// Drain queued token, cancel runCtx via marketUpdateMsg, then verify callback is a no-op.
+	m.commandInvocation = inv
+	_ = uiTestUpdate(t, m, marketUpdateMsg{id: inv.id})
+	if len(inv.updates) != 0 {
+		t.Fatalf("marketUpdateMsg did not drain buffered stale token: %d left", len(inv.updates))
+	}
+	if firstRunCtx.Err() == nil {
+		t.Fatal("marketUpdateMsg did not cancel prior runCtx")
+	}
+	onUpdate()
+	if len(inv.updates) != 0 {
+		t.Fatalf("canceled run callback queued %d updates, want 0", len(inv.updates))
+	}
+}
+
+func TestApplySnapshotResizesViewportWhenOffscreenSummaryGrows(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{
+		{Name: "Main", Tickers: []string{"AAPL"}},
+		{Name: "Alt", Tickers: []string{"MSFT", "SAP", "7203.T"}},
+	}, nil)
+	m.app.Settings.FollowWatchlist = false
+	m.app.Settings.ShowSummary = true
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 24})
+	initialSummaryHeight := m.summary.Height()
+	initialViewportHeight := m.viewport.Height()
+
+	// Update only offscreen symbols with distinct currencies so summary grows while visibleSymbols stays ["AAPL"].
+	next := m.snapshot
+	next.Symbols = slices.Clone(m.snapshot.Symbols)
+	next.Positions = maps.Clone(m.snapshot.Positions)
+	if next.Positions == nil {
+		next.Positions = make(map[string]databackend.Position)
+	}
+	next.Quotes = maps.Clone(m.snapshot.Quotes)
+	if next.Quotes == nil {
+		next.Quotes = make(map[string]c.AssetQuote)
+	}
+	for _, item := range []struct {
+		sym, cur string
+		price    float64
+	}{
+		{"MSFT", "EUR", 300},
+		{"SAP", "GBP", 150},
+		{"7203.T", "JPY", 2500},
+		{"RY.TO", "CAD", 140},
+		{"NESN.SW", "CHF", 100},
+	} {
+		if !slices.Contains(next.Symbols, item.sym) {
+			next.Symbols = append(next.Symbols, item.sym)
+		}
+		next.Positions[item.sym] = databackend.Position{Sym: item.sym, Shares: 10, VWAP: item.price, AvgCost: item.price, Ccy: item.cur}
+		next.Quotes[item.sym] = c.AssetQuote{
+			Symbol:     item.sym,
+			Class:      c.AssetClassStock,
+			Currency:   c.Currency{FromCurrencyCode: item.cur, ToCurrencyCode: "USD", Rate: 1},
+			QuotePrice: c.QuotePrice{Price: item.price},
+		}
+	}
+	m.applySnapshot(next)
+
+	if m.summary.Height() <= initialSummaryHeight {
+		t.Fatalf("offscreen currencies did not grow summary height: before=%d after=%d", initialSummaryHeight, m.summary.Height())
+	}
+	wantViewport := m.height - m.summary.Height() - 2
+	if m.viewport.Height() != wantViewport || m.viewport.Height() >= initialViewportHeight {
+		t.Fatalf("viewport height = %d (before %d), want %d (height=%d summary=%d)", m.viewport.Height(), initialViewportHeight, wantViewport, m.height, m.summary.Height())
+	}
+}
+
+func TestAssetQuotesEqualTreatsNaNAsEqual(t *testing.T) {
+	q1 := c.AssetQuote{
+		Symbol:      "AAPL",
+		Name:        "Apple",
+		QuotePrice:  c.QuotePrice{Price: 100, Change: math.NaN()},
+		Fundamental: &c.Fundamental{Sector: "Tech", FiftyTwoWeekHigh: math.NaN()},
+	}
+	q2 := c.AssetQuote{
+		Symbol:      "AAPL",
+		Name:        "Apple",
+		QuotePrice:  c.QuotePrice{Price: 100, Change: math.NaN()},
+		Fundamental: &c.Fundamental{Sector: "Tech", FiftyTwoWeekHigh: math.NaN()},
+	}
+	if !assetQuotesEqual(q1, q2) {
+		t.Fatal("identical quotes with NaN fields reported unequal")
+	}
+	q3 := q2
+	q3.QuotePrice.Change = 1.0
+	if assetQuotesEqual(q1, q3) {
+		t.Fatal("NaN vs numeric Change reported equal")
+	}
+	q4 := q2
+	q4.Fundamental = nil
+	if assetQuotesEqual(q1, q4) {
+		t.Fatal("non-nil vs nil Fundamental reported equal")
+	}
+	q5 := q2
+	q5.Name = "Apple Inc."
+	if assetQuotesEqual(q1, q5) {
+		t.Fatal("different Name reported equal")
 	}
 }

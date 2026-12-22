@@ -273,12 +273,22 @@ func TestWatchlistResizeAndUnknownMessages(t *testing.T) {
 }
 
 func TestFrameMsgRoutesByIDAcrossReorderAndReplacement(t *testing.T) {
-	m := watchlistFixture()
+	styles := watchlistStyles()
+	styles.Gain = lipgloss.NewStyle().Foreground(lipgloss.Color("#00ff00"))
+	styles.Loss = lipgloss.NewStyle().Foreground(lipgloss.Color("#ff0000"))
+	m := NewModel(Config{Sort: "ticker", ShowPositions: true, Styles: styles})
+	m.Update(tea.WindowSizeMsg{Width: 180})
+	m.Update(SetAssetsMsg{
+		{Symbol: "BBB", QuotePrice: c.QuotePrice{Price: 100}, Position: c.Position{Quantity: 10, UnitCost: 90, AvgCost: 110, Value: 1000}},
+		{Symbol: "AAA", QuotePrice: c.QuotePrice{Price: 20}, Position: c.Position{Quantity: 10, UnitCost: 15, AvgCost: 25, Value: 200}},
+	})
 	a, b := m.rowsBySymbol["AAA"], m.rowsBySymbol["BBB"]
 	idA, idB := a.ID(), b.ID()
 	if !m.HasRow(idA) || !m.HasRow(idB) || m.HasRow(idA+idB+100) {
 		t.Fatal("rowsByID lookup out of sync after SetAssetsMsg")
 	}
+	baseViewA := a.View()
+	baseViewB := b.View()
 
 	// Trigger upward flashes on both AAA and BBB.
 	updatedA := *m.assetsBySymbol["AAA"]
@@ -290,21 +300,33 @@ func TestFrameMsgRoutesByIDAcrossReorderAndReplacement(t *testing.T) {
 		t.Fatal("price change did not return flash frame commands")
 	}
 
-	// Collect both FrameMsg commands without waiting 750ms by inspecting row state via IDs.
 	frameA := row.FrameMsg{ID: idA, Generation: 1}
 	frameB := row.FrameMsg{ID: idB, Generation: 1}
+	if !a.HandlesFrame(frameA) || !b.HandlesFrame(frameB) {
+		t.Fatal("both rows must report active flash after UpdateAssetsMsg")
+	}
+	flashingA := a.View()
+	flashingB := b.View()
+	if flashingA == baseViewA || flashingB == baseViewB {
+		t.Fatal("flash style did not change row view")
+	}
 
 	// Reorder via sort change and confirm FrameMsg for AAA only clears AAA.
 	m.Update(ChangeSortMsg("value"))
-	beforeB := m.rowsBySymbol["BBB"].View()
 	if _, frameCmd := m.Update(frameA); frameCmd != nil {
 		t.Fatal("frame expiry scheduled unexpected work")
 	}
-	if m.rowsBySymbol["BBB"].View() != beforeB {
-		t.Fatal("frame for AAA affected BBB")
+	if a.HandlesFrame(frameA) {
+		t.Fatal("frameA did not expire AAA flash")
+	}
+	if m.rowsBySymbol["AAA"].View() == flashingA {
+		t.Fatal("frameA did not clear AAA flash style")
+	}
+	if !b.HandlesFrame(frameB) || m.rowsBySymbol["BBB"].View() != flashingB {
+		t.Fatal("frameA affected BBB flash")
 	}
 
-	// Replace with filtered set that drops AAA; AAA's timer must become a no-op.
+	// Replace with filtered set that drops AAA; AAA's timer must become a no-op and leave BBB flashing.
 	m.Update(SetAssetsMsg{updatedB})
 	if m.HasRow(idA) || !m.HasRow(idB) {
 		t.Fatal("replacement did not prune removed row ID")
@@ -312,7 +334,18 @@ func TestFrameMsgRoutesByIDAcrossReorderAndReplacement(t *testing.T) {
 	if _, frameCmd := m.Update(frameA); frameCmd != nil {
 		t.Fatal("timer for removed row scheduled work")
 	}
+	if !b.HandlesFrame(frameB) || m.rowsBySymbol["BBB"].View() != flashingB {
+		t.Fatal("timer for removed AAA affected BBB")
+	}
+
+	// Expiring BBB clears BBB's active flash.
 	if _, frameCmd := m.Update(frameB); frameCmd != nil {
-		t.Fatal("timer for remaining row scheduled unexpected work")
+		t.Fatal("frame for remaining row scheduled unexpected work")
+	}
+	if b.HandlesFrame(frameB) {
+		t.Fatal("frameB did not expire BBB flash")
+	}
+	if m.rowsBySymbol["BBB"].View() == flashingB {
+		t.Fatal("frameB did not clear BBB flash style")
 	}
 }

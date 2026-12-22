@@ -153,12 +153,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 
 	case row.FrameMsg:
 		// Row timers expire flashes through the home event loop.
-		r := m.rowsByID[msg.ID]
-		if r == nil {
-			return m, nil
-		}
-		updated, cmd := r.Update(msg)
-		m.rowsByID[msg.ID] = updated
+		_, cmd := m.HandleFrame(msg)
 		return m, cmd
 
 	case ChangeSortMsg:
@@ -253,6 +248,17 @@ func (m *Model) SetStyles(styles theme.Styles) {
 
 // Empty reports whether the watchlist currently has no rendered rows.
 func (m *Model) Empty() bool { return len(m.rows) == 0 }
+
+// HandleFrame routes msg to its target row and reports whether active flash state changed.
+func (m *Model) HandleFrame(msg row.FrameMsg) (bool, tea.Cmd) {
+	r := m.rowsByID[msg.ID]
+	if r == nil || !r.HandlesFrame(msg) {
+		return false, nil
+	}
+	updated, cmd := r.Update(msg)
+	m.rowsByID[msg.ID] = updated
+	return true, cmd
+}
 
 // HasRow reports whether the watchlist currently contains the row with id.
 func (m *Model) HasRow(id int) bool { return m.rowsByID[id] != nil }
