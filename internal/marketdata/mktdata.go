@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	//priceCoinbase "github.com/murphytalk/urphin/internal/marketdata/coinbase/monitor-price"
-
 	c "github.com/murphytalk/urphin/internal"
 
 	"github.com/murphytalk/urphin/internal/marketdata/cache"
