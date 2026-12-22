@@ -1696,10 +1696,16 @@ func TestFullSubscriptionQueueKeepsLatestQuoteForEverySymbol(t *testing.T) {
 }
 
 func TestFullSubscriptionQueuePreservesPriceWithNewMetadata(t *testing.T) {
-	members := map[string]struct{}{"AAPL": {}}
-	sub := newTestSubscription(t, make(chan c.QuoteUpdate, 1), members)
+	// A nil output parks every delivery until SetOutput, so both updates are
+	// guaranteed to coalesce before the pump can take the first one; the
+	// real subscription wires the output channel at construction.
+	sub := &Subscription{symbols: map[string]struct{}{"AAPL": {}}, updates: make(chan c.QuoteUpdate, 1),
+		outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](nil, mergeCoalescedQuoteUpdates)}
+	t.Cleanup(sub.outbound.Close)
+	members := sub.symbols
 	deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 100}}, 0, 0), members)
 	deliverQuote(sub, c.QuoteUpdate{Symbol: "AAPL", Name: "Apple", Revision: 2}, members)
+	sub.outbound.SetOutput(sub.updates)
 	got := <-sub.updates
 	if got.Name != "Apple" || got.Revision != 2 || got.QuotePrice == nil || got.QuotePrice.Price != 100 {
 		t.Fatalf("coalesced metadata lost queued price: %+v", got)
