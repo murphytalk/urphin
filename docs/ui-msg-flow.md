@@ -32,7 +32,7 @@ flowchart TD
 
 ## 2. Startup and quote delivery
 
-`NewModel` constructs the portfolio from watchlists and open positions. Its initial snapshot includes normalized FX pairs and indexes. Home constructs the dashboard with the same portfolio instance. Interactive startup installs the feed in `AppCtx`, starts it, then attaches the portfolio subscription after successful startup. [Startup](../tui/ui/startup.go) and [portfolio loading](../shared/portfolio/load.go)
+`NewModel` constructs the portfolio from watchlists and open positions. Its initial snapshot includes normalized FX pairs and indexes. Home constructs the dashboard with the same portfolio instance. Interactive startup installs the feed in `AppCtx`, starts it, then attaches the portfolio subscription after successful startup; window-size and background-color messages that arrive while the spinner is showing are stored and replayed to the model, and a zero-size window is never replayed. [Startup](../tui/ui/startup.go) and [portfolio loading](../shared/portfolio/load.go)
 
 ```mermaid
 flowchart LR
@@ -56,11 +56,11 @@ A watchlist switch updates priority through `SetVisibleSymbols`. A refresh that 
 
 ## 3. Lifecycle and safe shutdown
 
-When the program exits, `closeSession` closes the dashboard and then the portfolio. The portfolio cancels its context, closes its subscription under lock and waits for its readers. The market-data service removes the subscription locally before closing its update channel. Interactive startup then runs the application cleanup, which stops market data and closes the backend. [Session cleanup](../tui/ui/startup.go) and [subscription close](../internal/marketdata/subscription.go)
+When the program exits, `closeSession` closes the dashboard and then the portfolio. The portfolio cancels its context, closes its subscription under lock and waits for its readers. The market-data service removes the subscription locally before closing its update channel. Both session entry points (`ui.Run` and `ui.RunWithStartup`) share `closeSession`, which also persists `~/.urphin/history.log`. Interactive startup then runs the application cleanup, which stops market data and closes the backend. [Session cleanup](../tui/ui/startup.go) and [subscription close](../internal/marketdata/subscription.go)
 
 ## 4. Native portfolio summary and cost rows
 
-The default scope is **Whole portfolio**; F3 toggles **follow selected watchlist**. Shared symbols count once in the union. Switching lists changes only visible assets and, when following, summary scope; it does not change the lifetime subscription.
+The default scope **follows the selected watchlist** (`FollowWatchlist` defaults to true); F3 toggles **whole portfolio / follow selected watchlist**. Shared symbols count once in the union. Switching lists changes only visible assets and, when following, summary scope; it does not change the lifetime subscription.
 
 Currency grouping uses backend `Position.Ccy` first, quote `Currency.FromCurrencyCode` second, then **Unknown**. The summary keeps native values and shows a configured base-currency value in parentheses for non-base currencies. It uses configured FX pairs that include the base currency, inverting a valid reverse rate when needed. Missing or invalid rates show `N/A`; costs, day change and P&L remain native. Quote fields remain intact.
 
@@ -82,7 +82,7 @@ Availability is explicit, not a misleading zero:
 - Invalid day-change/previous-close inputs invalidate Day Change only. Nonfinite backend costs have their own cost-unavailable flags and invalidate P&L in that currency.
 - Nonempty backend/quote currencies that disagree are logged on entering the mismatch state. Valuation and P&L are unavailable until a consistent quote arrives, but the native quote and known backend costs remain visible; no implicit conversion masks the mismatch.
 
-The summary renderer alphabetizes currencies and displays a scope heading, then **three lines per currency**: Value/Day Change, VWAP Cost/P&L, Avg Cost/P&L, followed by one shared separator. At positive width its height is $3N+2$. With no positions there are zero groups: the actual output is still the heading and separator (**two lines**), not an extra “No positions” line. The layout reserves **zero summary height when `ShowSummary` is false**.
+The summary renderer alphabetizes currencies and displays a scope heading, then **three lines per currency**: Value/Day Change, VWAP Cost/P&L, Avg Cost/P&L, followed by one shared separator. Its height is $\max(1+3N, \text{market-grid lines}) + 1$: $3N+2$ when the left panel dominates (checked at width 100), but the right-side market grid can raise it. With no positions there are zero groups: the actual output is still the heading and separator (**two lines**), not an extra “No positions” line. The layout reserves **zero summary height when `ShowSummary` is false**.
 
 Position rows expose per-share **VWAP**, **Avg Cost**, and **Qty**. Average-cost label/value are underlined. Each cost includes an up/down glyph based on quote price minus that basis, is muted at break-even, and is neutral when quote/valuation is unavailable; finite zero/negative costs remain numeric. Summary P&L color follows the amount direction, independent of percentage sign.
 
@@ -109,18 +109,18 @@ The footer keeps exit help on the left and a syntax-only command input on the ri
 | Shift+Tab | Next watchlist. |
 | F2 | Cycle ticker → value → change → user sort (`alpha` aliases ticker). |
 | F3 | Toggle whole-portfolio / follow-watchlist summary scope. |
-| F10 / Ctrl+C | Cancel session waits and quit. |
+| F10 / Ctrl+C / Ctrl+D | Cancel session waits and quit. |
 | Up / Down, Page Up / Page Down | Scroll viewport. |
 | Home / End | Edit command input. |
 | Ctrl+Home / Ctrl+End | Jump watchlist to top / bottom. |
-| Ctrl+Home / Ctrl+End | Jump watchlist to top / bottom. |
+| F4 | Open the watchlist filter when no command result is active. |
 | Left / Right, editing shortcuts, printable text | Edit syntax-check input. |
 | Enter | Save nonempty input to history, then dispatch syntax-valid input. Keep input visible and show returned errors. |
 | Escape | Clear input and diagnostic. |
 
 The quick-jump popup uses the ticker filter's themed input and button styles. Type a watchlist name for case-insensitive validation and prefix suggestions. Tab first completes a suggestion, then advances focus through the watchlist buttons in their existing order; Shift+Tab moves focus backward. Up/Down or Ctrl+P/Ctrl+N cycle input suggestions. Enter, Ctrl+J, or Ctrl+Enter selects the exact name in the input or the focused button and closes the popup. Invalid or ambiguous input stays open with an error. Every watchlist remains available while typing. Page Up/Page Down scroll the buttons; keyboard focus also scrolls into view. Escape cancels, and both selection and cancellation preserve the footer command. The popup follows terminal resizes and closes when watchlist membership changes.
 
-Sort and scope changes are session-local; they do not persist settings. Rendering settings (`ShowSummary`, `ShowPositions`, exchange/fundamental extras, separators, styles) are honored. Home reads FX rates from the portfolio snapshot when refreshing base values.
+Sort and summary-scope changes are written back to `app.Settings` and persisted to the settings file when the application exits (`SaveSettings`); the next session starts with them. Rendering settings (`ShowSummary`, `ShowPositions`, exchange/fundamental extras, separators, styles) are honored. Home reads FX rates from the portfolio snapshot when refreshing base values.
 
 ## 6. Embedding or supplying a custom feed
 
