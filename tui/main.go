@@ -342,11 +342,6 @@ func writeThemeFile(path string, file io.WriteCloser, output []byte) error {
 	return nil
 }
 
-func startUI(requestCtx context.Context, mktData mktdata.MktData) error {
-	// The UI session consumes quotes; this application retains feed/backend ownership.
-	return ui.Run(requestCtx, ctx, mktData)
-}
-
 func connectBackend() (databackend.DataBackend, error) {
 	fields := strings.Split(ctx.Cfg.App.Databackend, "|")
 	name := ""
