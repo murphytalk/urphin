@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"io"
@@ -326,5 +327,58 @@ func TestRunWiresCommandHistoryPersistence(t *testing.T) {
 	history, err := os.ReadFile(filepath.Join(home, ".urphin", "history.log"))
 	if err != nil || string(history) != "TX TSLA\n" {
 		t.Fatalf("persisted history = %q, err = %v; want Run-wired persistence", history, err)
+	}
+}
+
+// TestRunWithStartupPropagatesValidationErrorsWithoutClosingBackend drives the
+// second session entry point end to end: validation errors surface from
+// RunWithStartup, and the application-owned backend is never closed by the UI
+// (only the initializer's own cleanup runs). Run's equivalent table lives in
+// home_screen_test.go; together they cover both session entry points.
+func TestRunWithStartupPropagatesValidationErrorsWithoutClosingBackend(t *testing.T) {
+	sentinel := errors.New("watchlist read failed")
+	for _, tc := range []struct {
+		name string
+		app  setup.AppCtx
+		want string
+		wrap bool
+	}{
+		{"missing backend", setup.AppCtx{Settings: &c.Settings{}}, "data backend and settings", false},
+		{"missing settings", setup.AppCtx{Db: &uiTestBackend{}}, "data backend and settings", false},
+		{"backend failure", setup.AppCtx{Db: &uiTestBackend{watchErr: sentinel}, Settings: &c.Settings{}}, "load watchlists", true},
+		{"missing feed", uiTestApp(&uiTestBackend{}), "UI requires market data", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, _ := tc.app.Db.(*uiTestBackend)
+			closeCalls := 0
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			original := runStartupProgram
+			// In-test event loop: run the initializer, deliver its result to the
+			// model, and quit — the same messages a terminal program receives.
+			runStartupProgram = func(m *startupModel, ctx context.Context) error {
+				var result startupResult
+				for _, cmd := range m.Init()().(tea.BatchMsg) {
+					if msg, ok := cmd().(startupResult); ok {
+						result = msg
+					}
+				}
+				m.Update(result)
+				return nil
+			}
+			t.Cleanup(func() { runStartupProgram = original })
+			err := RunWithStartup(ctx, func(context.Context) (setup.AppCtx, mktdata.MktData, func() error, func() error, error) {
+				return tc.app, nil, nil, func() error { closeCalls++; return nil }, nil
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || (tc.wrap && !errors.Is(err, sentinel)) {
+				t.Fatalf("RunWithStartup error %v, want %q (wrapped=%t)", err, tc.want, tc.wrap)
+			}
+			if backend != nil && backend.closeCalls != 0 {
+				t.Fatal("RunWithStartup closed the application-owned backend on failure")
+			}
+			if closeCalls != 1 {
+				t.Fatalf("initializer close calls = %d, want exactly one cleanup invocation", closeCalls)
+			}
+		})
 	}
 }

@@ -178,9 +178,8 @@ const (
 type QuoteSource string
 
 const (
-	QuoteSourceYahoo    QuoteSource = "yahoo"
-	QuoteSourceCoinbase QuoteSource = "coinbase"
-	QuoteSourceAlpaca   QuoteSource = "alpaca"
+	QuoteSourceYahoo  QuoteSource = "yahoo"
+	QuoteSourceAlpaca QuoteSource = "alpaca"
 )
 
 type ExchangeState int
