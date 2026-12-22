@@ -4,6 +4,25 @@
 
 A handcrafted personal finance dashboard with a terminal UI.
 
+## The TUI
+
+### Switch between watchlists
+
+![Switch Watchlist](screencast/US-JP-Shift.gif)
+
+### Ticker tilter in watchlist
+
+![Swtich filter](screencast/Filter.gif)
+
+### Sort and summary 
+
+Summary shows the total value , cost and profit, it can switch between two summary modes
+
+- Follow visible watchlist
+- All watchlists (total portfolio)
+
+![Summary](screencast/Sum.gif)
+
 ## Build
 
 ### Prerequisites
