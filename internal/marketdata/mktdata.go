@@ -144,12 +144,13 @@ type Service struct {
 	coverageSignal  chan struct{}
 	reconcileCalls  int
 	registry
-	results  chan providerEvent
-	prune    chan struct{}
-	cleanup  chan cleanupResult
-	done     chan struct{}
-	stopOnce sync.Once
-	stopErr  error
+	results    chan providerEvent
+	prune      chan struct{}
+	cleanup    chan cleanupResult
+	done       chan struct{}
+	stopOnce   sync.Once
+	stopErr    error
+	runStarted bool
 
 	feeds          map[c.QuoteSource]*providerRuntime
 	factories      MktFeedFactoryMap
@@ -203,8 +204,23 @@ func newService(feeds map[c.QuoteSource]mktfeed.MktDataFeed, state lifecycleStat
 	for source, feed := range feeds {
 		m.addProvider(source, feed)
 	}
-	go m.run()
+	// P4.5: the ingress loop starts lazily on Start() so an instance that is
+	// never started leaks no goroutine. States other than lifecycleNew are
+	// test constructions whose loops must run immediately.
+	if state != lifecycleNew {
+		m.runStarted = true
+		go m.run()
+	}
 	return m
+}
+
+// ensureRunLocked starts the ingress loop once; callers hold Service.mu.
+func (o *Service) ensureRunLocked() {
+	if o.runStarted || o.state == lifecycleStopping || o.state == lifecycleStopped {
+		return
+	}
+	o.runStarted = true
+	go o.run()
 }
 
 func (m *Service) Start(config mktfeed.MktDataConfig) error {
@@ -212,6 +228,10 @@ func (m *Service) Start(config mktfeed.MktDataConfig) error {
 	slog.Debug("Starting market-data service", "target_currency", config.TargetCurrency, "fx_pair_count", len(config.FxPairs))
 	m.mu.Lock()
 	config = cloneMktDataConfig(config)
+	// The ingress loop must run before start(): a failed start completes via
+	// beginCleanup, whose result only a running loop (or a never-started
+	// Stop) can consume to close done.
+	m.ensureRunLocked()
 	fxPairs, err := m.start(config)
 	request := m.fxRequestFor(fxPairs)
 	startDone := m.startDone
@@ -512,6 +532,7 @@ func (o *Service) beginCleanup(cause error) {
 	o.cleanupStarted = true
 	o.cleanupCause = cause
 	o.state = lifecycleStopping
+	runStarted := o.runStarted
 	o.extraService.closeSubscriptions()
 	for sub := range o.subscribers {
 		sub.closeLocked()
@@ -561,7 +582,16 @@ func (o *Service) beginCleanup(cause error) {
 		}
 		cleanupErr := errors.Join(errs...)
 		slog.Debug("market data cleanup completed", "duration", time.Since(cleanupStarted), "error", cleanupErr)
-		o.cleanup <- cleanupResult{err: cleanupErr}
+		if runStarted {
+			o.cleanup <- cleanupResult{err: cleanupErr}
+			return
+		}
+		// The loop never started, so nothing consumes o.cleanup: finish the
+		// transition here and release a Stop-before-Start caller.
+		o.mu.Lock()
+		o.finishCleanup(cleanupErr)
+		o.mu.Unlock()
+		close(o.done)
 	}()
 }
 
