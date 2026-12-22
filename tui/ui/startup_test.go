@@ -363,7 +363,10 @@ func TestRunWithStartupPropagatesValidationErrorsWithoutClosingBackend(t *testin
 						result = msg
 					}
 				}
-				m.Update(result)
+				updated, cmd := m.Update(result)
+				if updated != m || cmd != nil {
+					t.Fatalf("Update(startupResult error) = (%T, %v), want same model and nil cmd", updated, cmd)
+				}
 				return nil
 			}
 			t.Cleanup(func() { runStartupProgram = original })
