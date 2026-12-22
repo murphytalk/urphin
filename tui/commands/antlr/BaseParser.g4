@@ -4,7 +4,7 @@ prog: cmd EOF;
 
 cmd     : baseCmd ;
 baseCmd
-  : dtx | tx | fxtx | atx | trans | pos | mtx
+  : dtx | tx | fxtx | atx | trans | pos
   | splitCmd
   | help | dashboard
   | prop
@@ -27,9 +27,6 @@ tx        : TX (b=brokers (t=tickerArg)? | c=CCY | t=tickerArg)? ;
 atx       : ATX b=brokers s=SIDE d=DATE t=tickerArg price=tradeNumber sh=tradeNumber fee=tradeNumber ;
 trans     : TRANS t=tickerArg d=DATE b1=brokers b2=brokers (sh=tradeNumber)? ;
 pos       : POS (b=brokers (t=tickerArg)? | t=tickerArg)? ;
-mtx       : MTX (m1=mtxMonths ts1=mtxTickerList | ts2=mtxTickerList | m2=mtxMonths)* ;
-mtxMonths : INT ;
-mtxTickerList : TICKERS_LIST | TICKER | PORTFOLIO ;
 splitCmd  : SPLIT t=tickerArg ratio=number ;
 
 // FX

@@ -777,17 +777,17 @@ func TestDashboardCommandOnlyPostsPopupAndPreservesResult(t *testing.T) {
 func TestCommandInputSuggestsCommandName(t *testing.T) {
 	m := uiTestModel(t, nil, nil)
 	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 12})
-	for _, r := range "re" {
+	for _, r := range "wa" {
 		uiTestUpdate(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	if got := m.commandInput.CurrentSuggestion(); got != "REBALANCE" {
-		t.Fatalf("suggestion = %q, want REBALANCE", got)
+	if got := m.commandInput.CurrentSuggestion(); got != "WATCH" {
+		t.Fatalf("suggestion = %q, want WATCH", got)
 	}
-	if view := ansi.Strip(m.commandInput.View()); !strings.Contains(view, "BALANCE") {
+	if view := ansi.Strip(m.commandInput.View()); !strings.Contains(view, "TCH") {
 		t.Fatalf("ghost text missing from %q", view)
 	}
 	uiTestUpdate(t, m, uiTestKey(tea.KeyTab))
-	if got := m.commandInput.Value(); got != "REBALANCE" {
+	if got := m.commandInput.Value(); got != "WATCH" {
 		t.Fatalf("Tab completion = %q", got)
 	}
 }

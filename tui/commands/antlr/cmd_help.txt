@@ -4,20 +4,8 @@ FXTX      | Show FX transactions
 ATX       | Add a stock transaction
 TRANS     | Transfer stock positions from broker1 to broker2
 POS       | Show stock positions
-OPT       | Show open option strategy chain trades
-OPTP      | Show option strategy chain trades
 G         | Start the live portfolio dashboard or show its URL if already running
 HELP      | Show help
-QQQ       | QQQ LEAP strategy advisor: show positions, delta, DTE, and recommendations
-MTX       | Summarize stock transactions since the selected month
-NEXT      | Plan whole-share purchases toward portfolio targets
-REBALANCE | Plan sales and whole-share or fractional-share purchases toward portfolio targets
-R         | Option trades return
-OPTCF     | Show total cash flow and fee for option trades
-PCAL      | PUT calendar
-CCAL      | CALL calendar
-OPTPOS    | Options open positions
 SPLIT     | Record a stock split (e.g., SPLIT AAPL 4)
-RC        | Roll/Close scanner: short PUT & vertical spreads with ≥50% profit or ≤21 DTE
 PROP      | Read or update/delete a property in transaction or instrument prop JSON
 WATCH     | Show a watchlist
