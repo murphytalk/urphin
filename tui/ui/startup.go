@@ -41,11 +41,18 @@ type startupModel struct {
 	background *tea.BackgroundColorMsg
 }
 
+// runStartupProgram is the tea program entry point for RunWithStartup,
+// separable for tests that drive the startup lifecycle without a terminal.
+var runStartupProgram = func(m *startupModel, ctx context.Context) error {
+	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	return err
+}
+
 func RunWithStartup(ctx context.Context, initialize func(context.Context) (setup.AppCtx, mktdata.MktData, func() error, func() error, error)) error {
 	initCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	m := startupModel{ctx: initCtx, init: initialize, spin: spinner.New()}
-	_, err := tea.NewProgram(&m, tea.WithContext(ctx)).Run()
+	err := runStartupProgram(&m, ctx)
 	if m.app == nil {
 		cancel()
 	}
