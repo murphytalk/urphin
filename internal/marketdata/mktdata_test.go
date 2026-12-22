@@ -7,6 +7,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -90,6 +91,7 @@ type testMktDataFeed struct {
 	quotes            []c.AssetQuote
 	snapshotReads     int
 	starts            int
+	stops             int
 }
 
 type currencyLimitedFeed struct {
@@ -120,7 +122,12 @@ func (f *testMktDataFeed) Start(context.Context) error {
 	return nil
 }
 
-func (f *testMktDataFeed) Stop() error { return nil }
+func (f *testMktDataFeed) Stop() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stops++
+	return nil
+}
 
 func (f *testMktDataFeed) Snapshot(context.Context, bool) ([]c.QuoteUpdate, error) {
 	f.mu.Lock()
@@ -1110,7 +1117,7 @@ func TestRouteQuoteFanoutPreservesClassesAndUsesSymbolFallback(t *testing.T) {
 			for _, quote := range []c.AssetQuote{{}, {Symbol: "OTHER", Meta: c.Meta{SymbolInSourceAPI: "SPY"}}, {Meta: c.Meta{SymbolInSourceAPI: "OTHER"}}} {
 				service.routeQuote(source, quote)
 			}
-			service.routeQuote(c.QuoteSourceCoinbase, c.AssetQuote{Symbol: "SPY"})
+			service.routeQuote(c.QuoteSource("unregistered"), c.AssetQuote{Symbol: "SPY"})
 			wantNoQuote(t, first)
 			wantNoQuote(t, second)
 		})
@@ -1689,10 +1696,16 @@ func TestFullSubscriptionQueueKeepsLatestQuoteForEverySymbol(t *testing.T) {
 }
 
 func TestFullSubscriptionQueuePreservesPriceWithNewMetadata(t *testing.T) {
-	members := map[string]struct{}{"AAPL": {}}
-	sub := newTestSubscription(t, make(chan c.QuoteUpdate, 1), members)
+	// A nil output parks every delivery until SetOutput, so both updates are
+	// guaranteed to coalesce before the pump can take the first one; the
+	// real subscription wires the output channel at construction.
+	sub := &Subscription{symbols: map[string]struct{}{"AAPL": {}}, updates: make(chan c.QuoteUpdate, 1),
+		outbound: mktfeed.NewCoalescingQueue[string, c.QuoteUpdate](nil, mergeCoalescedQuoteUpdates)}
+	t.Cleanup(sub.outbound.Close)
+	members := sub.symbols
 	deliverQuote(sub, c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", QuotePrice: c.QuotePrice{Price: 100}}, 0, 0), members)
 	deliverQuote(sub, c.QuoteUpdate{Symbol: "AAPL", Name: "Apple", Revision: 2}, members)
+	sub.outbound.SetOutput(sub.updates)
 	got := <-sub.updates
 	if got.Name != "Apple" || got.Revision != 2 || got.QuotePrice == nil || got.QuotePrice.Price != 100 {
 		t.Fatalf("coalesced metadata lost queued price: %+v", got)
@@ -2295,5 +2308,79 @@ func TestFundamentalsDerivedFromRouter(t *testing.T) {
 	}
 	if got := service.Fundamentals(); len(got) != 0 {
 		t.Fatalf("Fundamentals() after prune = %+v, want empty", got)
+	}
+}
+
+func TestStopBeforeStartCompletesWithoutRunLoop(t *testing.T) {
+	service := newTestMktDataState(t, nil, lifecycleNew)
+	if service.runStarted {
+		t.Fatal("constructing an unstarted service started the run loop (P4.5 leak)")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- service.Stop() }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("Stop before Start: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop before Start did not return; cleanup cannot wait for a run loop that never started")
+	}
+	if err := service.Stop(); err != nil {
+		t.Fatalf("repeated Stop: %v", err)
+	}
+	if err := service.Start(MktDataConfig{CachePath: filepath.Join(t.TempDir(), "cache.json")}); err == nil || !strings.Contains(err.Error(), "already stopped") {
+		t.Fatalf("Start after Stop error = %v, want already stopped", err)
+	}
+	if err := service.Subscribe("watch", []string{"AAPL"}, make(chan c.QuoteUpdate, 1)); err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Fatalf("Subscribe after Stop error = %v, want stopped", err)
+	}
+}
+
+func TestStopBeforeStartStopsRegisteredFeed(t *testing.T) {
+	feed := &testMktDataFeed{}
+	service := newTestMktDataState(t, nil, lifecycleNew)
+	service.RegisterMktDataFeed(c.QuoteSourceAlpaca, feed)
+	stopped := make(chan error, 1)
+	go func() { stopped <- service.Stop() }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("Stop with a pre-Start registered feed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop with a pre-Start registered feed did not return")
+	}
+	feed.mu.RLock()
+	defer feed.mu.RUnlock()
+	if feed.stops != 1 {
+		t.Fatalf("feed Stop calls = %d, want 1", feed.stops)
+	}
+}
+
+func TestRepeatedStartStopCycle(t *testing.T) {
+	service := newTestMktDataState(t, nil, lifecycleNew)
+	if err := service.Start(MktDataConfig{RandomMktData: true, CachePath: filepath.Join(t.TempDir(), "cache.json")}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := service.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := service.Stop(); err != nil {
+		t.Fatalf("repeated Stop: %v", err)
+	}
+	if err := service.Start(MktDataConfig{RandomMktData: true, CachePath: filepath.Join(t.TempDir(), "cache.json")}); err == nil || !strings.Contains(err.Error(), "already stopped") {
+		t.Fatalf("Start after Stop error = %v, want already stopped", err)
+	}
+}
+
+func TestUnstartedAbandonmentLeaksNoRunLoop(t *testing.T) {
+	before := runtime.NumGoroutine()
+	for range 5 {
+		newService(nil, lifecycleNew, quoteChanSize) // abandoned: no Start, no Stop
+	}
+	time.Sleep(100 * time.Millisecond)
+	if after := runtime.NumGoroutine(); after > before+2 {
+		t.Fatalf("goroutines %d -> %d: abandoning unstarted services leaked run-loop goroutines", before, after)
 	}
 }
