@@ -192,6 +192,10 @@ func TestPosInteractiveTableMatchesUpstreamColumnsAndFormatting(t *testing.T) {
 	if err != nil || result.Table == nil || result.Content != positionTitle {
 		t.Fatalf("TUI result = %+v, %v", result, err)
 	}
+	brokered, err := RunTUI(context.Background(), &setup.AppCtx{Db: b, GetLastPrice: posPrices(map[string]float64{"AAA": 1200, "BBB": 5}), Styles: theme.BuildStyles(theme.Default(), "")}, "POS", map[string]string{"broker": "IB"})
+	if err != nil || brokered.Table == nil || brokered.Content != "Broker: IB" {
+		t.Fatalf("brokered TUI result = %+v, %v", brokered, err)
+	}
 	view := result.Table.View()
 	plain := ansi.Strip(view)
 	previous := -1
