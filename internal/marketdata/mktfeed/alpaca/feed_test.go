@@ -966,7 +966,7 @@ func TestCanceledReconcileAdoptsAppliedStreamState(t *testing.T) {
 	}
 }
 
-func TestCanceledStartAfterConnectOrReconcileKeepsStartedLifecycle(t *testing.T) {
+func TestCanceledStartAfterConnectOrReconcileKeepsConnectedLifecycle(t *testing.T) {
 	t.Run("connect succeeded before cancel", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		command := actor.NewCommand(ctx, 1, actor.Start, nil, 0)
@@ -980,11 +980,14 @@ func TestCanceledStartAfterConnectOrReconcileKeepsStartedLifecycle(t *testing.T)
 		if owner.active != nil {
 			t.Fatal("canceled Start mutation stayed active")
 		}
-		if owner.lifecycle != feedStarted {
-			t.Fatalf("lifecycle = %v, want feedStarted after connected stream", owner.lifecycle)
+		if owner.lifecycle != feedConnected || !owner.streamConnected {
+			t.Fatalf("lifecycle = %v (streamConnected=%t), want feedConnected after connected stream", owner.lifecycle, owner.streamConnected)
 		}
 		if owner.generation != 1 {
 			t.Fatalf("generation = %d, want 1", owner.generation)
+		}
+		if got := owner.feed.StreamingSymbols(); got == nil || len(got) != 0 {
+			t.Fatalf("StreamingSymbols() = %#v, want non-nil empty slice", got)
 		}
 	})
 
@@ -1008,8 +1011,8 @@ func TestCanceledStartAfterConnectOrReconcileKeepsStartedLifecycle(t *testing.T)
 		if owner.active != nil {
 			t.Fatal("canceled Start mutation stayed active")
 		}
-		if owner.lifecycle != feedStarted {
-			t.Fatalf("lifecycle = %v, want feedStarted after applied reconcile", owner.lifecycle)
+		if owner.lifecycle != feedConnected || !owner.streamConnected {
+			t.Fatalf("lifecycle = %v (streamConnected=%t), want feedConnected after applied reconcile", owner.lifecycle, owner.streamConnected)
 		}
 		if owner.generation != 1 {
 			t.Fatalf("generation = %d, want 1", owner.generation)
@@ -1018,6 +1021,87 @@ func TestCanceledStartAfterConnectOrReconcileKeepsStartedLifecycle(t *testing.T)
 			t.Fatalf("StreamingSymbols() = %v, want [AAPL]", got)
 		}
 	})
+}
+
+func TestStartRecoversAfterTransientReconcileError(t *testing.T) {
+	stamp := time.Date(2026, time.November, 3, 10, 0, 0, 0, time.UTC)
+	snapshotClient := &fakeSnapshotClient{snapshots: snapshotsAt(map[string]float64{"AAPL": 100}, stamp)}
+	factory, getStream := streamFactoryFor(t, func(client *fakeStreamClient) {
+		client.subscribeErrors = []error{errors.New("transient subscribe failure")}
+	})
+	updates := make(chan c.QuoteUpdate, 4)
+	feed := newFeedForTest(t, snapshotClient, factory, updates, nil)
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "transient subscribe failure") {
+		t.Fatalf("first Start() error = %v, want transient subscribe failure", err)
+	}
+	if err := feed.Start(context.Background()); err != nil {
+		t.Fatalf("retry Start() error = %v, want nil", err)
+	}
+	if got := feed.StreamingSymbols(); !reflect.DeepEqual(got, []string{"AAPL"}) {
+		t.Fatalf("StreamingSymbols() after retry = %v, want [AAPL]", got)
+	}
+	client := getStream()
+	if !reflect.DeepEqual(client.currentSymbols(), []string{"AAPL"}) {
+		t.Fatalf("subscribed symbols after retry = %v, want [AAPL]", client.currentSymbols())
+	}
+	// Once Start succeeded, a second Start must still report already started.
+	if err := feed.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "already started") {
+		t.Fatalf("Start() after successful start = %v, want already started", err)
+	}
+	client.callbacks.quote(stream.Quote{Symbol: "AAPL", BidPrice: 102, AskPrice: 104, Timestamp: stamp.Add(time.Second)})
+	select {
+	case update := <-updates:
+		if update.Symbol != "AAPL" || update.QuotePrice.Price != 103 {
+			t.Fatalf("live update = %+v, want AAPL at 103", update)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for live tick after Start retry")
+	}
+}
+
+func TestStartRecoversAndSetSymbolsReconcilesAfterPostConnectCancel(t *testing.T) {
+	stamp := time.Date(2026, time.November, 3, 10, 0, 0, 0, time.UTC)
+	snapshotClient := &fakeSnapshotClient{snapshots: snapshotsAt(map[string]float64{"AAPL": 100, "MSFT": 200}, stamp)}
+	subscribeStart := make(chan struct{}, 1)
+	subscribeBlock := make(chan struct{})
+	factory, getStream := streamFactoryFor(t, func(client *fakeStreamClient) {
+		client.subscribeStart = subscribeStart
+		client.subscribeBlock = subscribeBlock
+	})
+	updates := make(chan c.QuoteUpdate, 4)
+	feed := newFeedForTest(t, snapshotClient, factory, updates, nil)
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	startCtx, cancel := context.WithCancel(context.Background())
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- feed.Start(startCtx)
+	}()
+	<-subscribeStart
+	cancel()
+	close(subscribeBlock)
+	if err := <-startDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Start() error = %v, want context.Canceled", err)
+	}
+	getStream().mu.Lock()
+	getStream().subscribeBlock = nil
+	getStream().mu.Unlock()
+	if err := feed.SetSymbols(context.Background(), []string{"AAPL", "MSFT"}, 2); err != nil {
+		t.Fatalf("SetSymbols() after post-connect cancel error = %v", err)
+	}
+	if !reflect.DeepEqual(getStream().currentSymbols(), []string{"AAPL", "MSFT"}) {
+		t.Fatalf("SetSymbols did not reconcile live stream: %v", getStream().currentSymbols())
+	}
+	if err := feed.Start(context.Background()); err != nil {
+		t.Fatalf("retry Start() after post-connect cancel error = %v", err)
+	}
+	if got := feed.StreamingSymbols(); !reflect.DeepEqual(got, []string{"AAPL", "MSFT"}) {
+		t.Fatalf("StreamingSymbols() = %v, want [AAPL MSFT]", got)
+	}
 }
 
 // TestPartialSubscribeFailureKeepsStreamingAppliedSymbols pins the C6 fix
