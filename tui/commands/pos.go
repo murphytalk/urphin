@@ -35,6 +35,14 @@ type positionResult struct {
 
 const positionTitle = "Stock and ETF Positions"
 
+func positionTableTitle(broker string) string {
+	broker = strings.TrimSpace(broker)
+	if broker == "" {
+		return positionTitle
+	}
+	return "Broker: " + broker
+}
+
 func (*PosCmd) Name() string { return "POS" }
 
 func (cmd *PosCmd) Execute(ctx context.Context, app *setup.AppCtx, args map[string]string, jsonOutput bool) (string, error) {
@@ -49,7 +57,7 @@ func (cmd *PosCmd) Execute(ctx context.Context, app *setup.AppCtx, args map[stri
 		}
 		return string(encoded), nil
 	}
-	return positionTitle + "\n" + newPositionTable(rows, app.Styles, otherProfit).View(), nil
+	return positionTableTitle(args["broker"]) + "\n" + newPositionTable(rows, app.Styles, otherProfit).View(), nil
 }
 
 func (cmd *PosCmd) ExecuteTUI(ctx context.Context, app *setup.AppCtx, args map[string]string) (TUIResult, error) {
@@ -58,7 +66,7 @@ func (cmd *PosCmd) ExecuteTUI(ctx context.Context, app *setup.AppCtx, args map[s
 		return TUIResult{}, err
 	}
 	model := newPositionTable(rows, app.Styles, otherProfit)
-	return TUIResult{Content: positionTitle, Table: &model}, nil
+	return TUIResult{Content: positionTableTitle(args["broker"]), Table: &model}, nil
 }
 
 func (cmd *PosCmd) positions(ctx context.Context, app *setup.AppCtx, args map[string]string) ([]positionResult, fin.OtherProfit, error) {
