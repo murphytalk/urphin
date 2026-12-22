@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -265,14 +266,51 @@ func (m *Model) waitForPortfolio() tea.Cmd {
 	}
 }
 
+func floatsEqual(a, b float64) bool {
+	return a == b || (math.IsNaN(a) && math.IsNaN(b))
+}
+
 func assetQuotesEqual(a, b c.AssetQuote) bool {
 	if (a.Fundamental == nil) != (b.Fundamental == nil) {
 		return false
 	}
-	if a.Fundamental != nil && *a.Fundamental != *b.Fundamental {
+	if a.Fundamental != nil {
+		fa, fb := *a.Fundamental, *b.Fundamental
+		if !floatsEqual(fa.FiftyTwoWeekHigh, fb.FiftyTwoWeekHigh) || !floatsEqual(fa.FiftyTwoWeekLow, fb.FiftyTwoWeekLow) {
+			return false
+		}
+		fa.FiftyTwoWeekHigh, fb.FiftyTwoWeekHigh = 0, 0
+		fa.FiftyTwoWeekLow, fb.FiftyTwoWeekLow = 0, 0
+		if fa != fb {
+			return false
+		}
+	}
+	if !floatsEqual(a.Currency.Rate, b.Currency.Rate) ||
+		!floatsEqual(a.QuotePrice.Price, b.QuotePrice.Price) ||
+		!floatsEqual(a.QuotePrice.PricePrevClose, b.QuotePrice.PricePrevClose) ||
+		!floatsEqual(a.QuotePrice.PriceOpen, b.QuotePrice.PriceOpen) ||
+		!floatsEqual(a.QuotePrice.PriceDayHigh, b.QuotePrice.PriceDayHigh) ||
+		!floatsEqual(a.QuotePrice.PriceDayLow, b.QuotePrice.PriceDayLow) ||
+		!floatsEqual(a.QuotePrice.Change, b.QuotePrice.Change) ||
+		!floatsEqual(a.QuotePrice.ChangePercent, b.QuotePrice.ChangePercent) ||
+		!floatsEqual(a.QuoteExtended.MarketCap, b.QuoteExtended.MarketCap) ||
+		!floatsEqual(a.QuoteExtended.Volume, b.QuoteExtended.Volume) ||
+		!floatsEqual(a.QuoteFutures.IndexPrice, b.QuoteFutures.IndexPrice) ||
+		!floatsEqual(a.QuoteFutures.Basis, b.QuoteFutures.Basis) ||
+		!floatsEqual(a.QuoteFutures.OpenInterest, b.QuoteFutures.OpenInterest) ||
+		!floatsEqual(a.QuoteFutures.ContractSize, b.QuoteFutures.ContractSize) ||
+		!floatsEqual(a.Exchange.Delay, b.Exchange.Delay) {
 		return false
 	}
 	a.Fundamental, b.Fundamental = nil, nil
+	a.Currency.Rate, b.Currency.Rate = 0, 0
+	a.QuotePrice, b.QuotePrice = c.QuotePrice{}, c.QuotePrice{}
+	a.QuoteExtended, b.QuoteExtended = c.QuoteExtended{}, c.QuoteExtended{}
+	a.QuoteFutures.IndexPrice, b.QuoteFutures.IndexPrice = 0, 0
+	a.QuoteFutures.Basis, b.QuoteFutures.Basis = 0, 0
+	a.QuoteFutures.OpenInterest, b.QuoteFutures.OpenInterest = 0, 0
+	a.QuoteFutures.ContractSize, b.QuoteFutures.ContractSize = 0, 0
+	a.Exchange.Delay, b.Exchange.Delay = 0, 0
 	return a == b
 }
 
@@ -462,7 +500,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		inv.refreshing = true
-		return m, executeCommand(inv, inv.nextRunContext(), true, m.app)
+		runCtx := inv.nextRunContext()
+		select {
+		case <-inv.updates:
+		default:
+		}
+		return m, executeCommand(inv, runCtx, true, m.app)
 	case spinner.TickMsg:
 		if m.marketLoading {
 			var cmd tea.Cmd
@@ -474,11 +517,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case row.FrameMsg:
 		// Row animation timers feed the watchlist renderer, never the market-data producer.
-		if !m.watchlist.HasRow(msg.ID) {
+		changed, cmd := m.watchlist.HandleFrame(msg)
+		if !changed {
 			return m, nil
 		}
-		var cmd tea.Cmd
-		m.watchlist, cmd = m.watchlist.Update(msg)
 		m.refreshContent()
 		return m, cmd
 	case tea.KeyPressMsg:
@@ -739,6 +781,18 @@ func (m *Model) cancelCommandInvocation() {
 	m.commandWorkerID = 0
 }
 
+func marketUpdateCallback(inv *commandInvocation, runCtx context.Context) func() {
+	return func() {
+		if runCtx.Err() != nil {
+			return
+		}
+		select {
+		case inv.updates <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func executeCommand(inv *commandInvocation, runCtx context.Context, refresh bool, app setup.AppCtx) tea.Cmd {
 	if app.Settings != nil {
 		settings := *app.Settings
@@ -747,15 +801,7 @@ func executeCommand(inv *commandInvocation, runCtx context.Context, refresh bool
 	return func() tea.Msg {
 		local := app
 		if inv.requirements.RefreshOnMarketData {
-			local.OnMarketDataUpdate = func() {
-				if runCtx.Err() != nil {
-					return
-				}
-				select {
-				case inv.updates <- struct{}{}:
-				default:
-				}
-			}
+			local.OnMarketDataUpdate = marketUpdateCallback(inv, runCtx)
 		}
 		result, err := commands.RunTUI(runCtx, &local, inv.name, maps.Clone(inv.args))
 		if err == nil && result.FollowupName != "" {

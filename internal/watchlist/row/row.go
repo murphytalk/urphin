@@ -114,6 +114,11 @@ func (m *Model) SetStyles(styles theme.Styles) {
 	m.priceStyle = styles.Flash(m.priceChangeDirection)
 }
 
+// HandlesFrame reports whether msg matches an active flash generation on this row.
+func (m *Model) HandlesFrame(msg FrameMsg) bool {
+	return m.id == msg.ID && m.priceChangeDirection != 0 && m.flashGeneration == msg.Generation
+}
+
 func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
@@ -158,7 +163,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 
 	case FrameMsg:
 
-		if m.id != msg.ID || m.flashGeneration != msg.Generation {
+		if !m.HandlesFrame(msg) {
 			return m, nil
 		}
 
