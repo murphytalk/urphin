@@ -153,6 +153,11 @@ type feedLifecycle uint8
 const (
 	feedNew feedLifecycle = iota
 	feedStarting
+	// feedConnected means the stream worker holds a live client, but Start has
+	// not yet completed successfully (post-connect cancel or reconcile error).
+	// Subsequent SetSymbols calls reconcile the live stream and Start retries
+	// re-reconcile instead of failing with "already started".
+	feedConnected
 	feedStarted
 	feedTerminal
 )
@@ -185,17 +190,18 @@ type feedMutation struct {
 }
 
 type feedOwner struct {
-	feed       *MktDataFeed
-	lifecycle  feedLifecycle
-	symbols    []string
-	visible    []string
-	quotes     map[string]quoteEntry
-	version    int
-	generation uint64
-	nextID     uint64
-	active     *feedMutation
-	queued     []*feedMutation
-	fresh      map[uint64]actor.Command
+	feed            *MktDataFeed
+	lifecycle       feedLifecycle
+	streamConnected bool
+	symbols         []string
+	visible         []string
+	quotes          map[string]quoteEntry
+	version         int
+	generation      uint64
+	nextID          uint64
+	active          *feedMutation
+	queued          []*feedMutation
+	fresh           map[uint64]actor.Command
 	// streamable holds symbols Alpaca could snapshot. Only they join the
 	// stream subscription, so one unsupported or unquoted ticker cannot
 	// block the whole batch (P2); the rest stay logical for Yahoo fallback.
@@ -547,14 +553,19 @@ func (o *feedOwner) startNextMutation() {
 		return
 	}
 	if mutation.kind == mutationStart {
-		if o.lifecycle != feedNew {
+		if o.lifecycle != feedNew && o.lifecycle != feedConnected {
 			o.finishMutation(errors.New("Alpaca market data feed already started"))
 			return
 		}
+		wasConnected := o.lifecycle == feedConnected
 		o.lifecycle = feedStarting
 		mutation.symbols = slices.Clone(o.symbols)
 		mutation.version = o.version
-	} else if o.lifecycle != feedStarted && o.lifecycle != feedNew {
+		if wasConnected {
+			o.beginSubscriptionChanges(mutation)
+			return
+		}
+	} else if o.lifecycle != feedStarted && o.lifecycle != feedNew && o.lifecycle != feedConnected {
 		o.finishMutation(errors.New("Alpaca market data feed is not available"))
 		return
 	}
@@ -624,6 +635,7 @@ func (o *feedOwner) handleEvent(event feedEvent) *actor.Result {
 		slog.Warn("Disconnected from Alpaca market-data stream; SDK will reconnect")
 	case eventStreamTerminated:
 		err := fmt.Errorf("Alpaca quote stream terminated: %w", event.err)
+		o.streamConnected = false
 		o.feed.publishStreamed([]string{})
 		o.reportError(err)
 		o.lifecycle = feedTerminal
@@ -639,7 +651,11 @@ func (o *feedOwner) handleSnapshot(event feedEvent) {
 	}
 	if err := mutation.command.Context.Err(); err != nil {
 		if mutation.kind == mutationStart {
-			o.lifecycle = feedNew
+			if o.streamConnected {
+				o.lifecycle = feedConnected
+			} else {
+				o.lifecycle = feedNew
+			}
 		}
 		o.finishMutation(err)
 		return
@@ -727,14 +743,22 @@ func (o *feedOwner) handleStreamResult(event feedEvent) {
 	}
 	// streamConnected is true once runStreamWorker holds a live client: a
 	// succeeded connect, or any reconcile (which only runs after connect).
-	// Keep lifecycle as feedStarted so later SetSymbols calls reconcile the
-	// live stream instead of taking the feedNew branch.
-	streamConnected := (mutation.stage == mutationConnect && event.streamKind == streamConnect && event.err == nil) ||
+	// Keep lifecycle as feedConnected when Start is canceled or fails after
+	// connecting so later SetSymbols calls reconcile the live stream and a
+	// Start retry re-reconciles instead of wedging on "already started".
+	streamConnected := o.streamConnected ||
+		(mutation.stage == mutationConnect && event.streamKind == streamConnect && event.err == nil) ||
 		(mutation.stage == mutationReconcile && event.streamKind == streamReconcile)
+	if streamConnected {
+		o.streamConnected = true
+	}
 	if err := mutation.command.Context.Err(); err != nil {
 		if mutation.kind == mutationStart {
 			if streamConnected {
-				o.lifecycle = feedStarted
+				if mutation.stage == mutationConnect && o.feed.StreamingSymbols() == nil {
+					o.feed.publishStreamed([]string{})
+				}
+				o.lifecycle = feedConnected
 				o.generation++
 			} else {
 				o.lifecycle = feedNew
@@ -755,7 +779,7 @@ func (o *feedOwner) handleStreamResult(event feedEvent) {
 	if mutation.stage == mutationReconcile && event.streamKind == streamReconcile {
 		if event.err != nil {
 			if mutation.kind == mutationStart {
-				o.lifecycle = feedStarted
+				o.lifecycle = feedConnected
 				o.generation++
 			}
 			o.finishMutation(fmt.Errorf("reconcile Alpaca quote stream: %w", event.err))

@@ -2171,6 +2171,41 @@ func TestLiveCoverageBatchReconcilesOnce(t *testing.T) {
 	})
 }
 
+// TestChanQuotesBurstDrainReconcilesOnce verifies Service.run() drains ready
+// chanQuotes bursts before calling flushCoverageChange.
+func TestChanQuotesBurstDrainReconcilesOnce(t *testing.T) {
+	yahoo := &testPeriodicFeed{}
+	alpaca := &testMktDataFeed{}
+	service := newTestMktData(t, map[c.QuoteSource]mktfeed.MktDataFeed{
+		c.QuoteSourceYahoo:  yahoo,
+		c.QuoteSourceAlpaca: alpaca,
+	})
+	sub, err := service.Service.Subscribe([]string{"AAPL", "MSFT", "NVDA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && slices.Equal(yahoo.appliedPeriodicSymbols(), []string{"AAPL", "MSFT", "NVDA"})
+	})
+	service.mu.Lock()
+	before := service.reconcileCalls
+	service.chanQuotes <- c.NewQuoteUpdate(c.AssetQuote{Symbol: "AAPL", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 100}}, 0, 0)
+	service.chanQuotes <- c.NewQuoteUpdate(c.AssetQuote{Symbol: "MSFT", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 200}}, 0, 0)
+	service.chanQuotes <- c.NewQuoteUpdate(c.AssetQuote{Symbol: "NVDA", Class: c.AssetClassStock, QuoteSource: c.QuoteSourceAlpaca, QuotePrice: c.QuotePrice{Price: 300}}, 0, 0)
+	service.mu.Unlock()
+
+	awaitProviderStatus(t, service, c.QuoteSourceYahoo, func(status ProviderStatus) bool {
+		return !status.Pending && len(yahoo.appliedPeriodicSymbols()) == 0
+	})
+	service.mu.Lock()
+	gotReconciles := service.reconcileCalls - before
+	service.mu.Unlock()
+	if gotReconciles != 1 {
+		t.Fatalf("reconcileCalls for 3-symbol chanQuotes burst = %d, want 1", gotReconciles)
+	}
+}
+
 // TestYahooNameOnlyUpdateMatchesDeliveredFundamental verifies router.accept
 // derives both stored and delivered Yahoo fundamentals from one merge helper.
 func TestYahooNameOnlyUpdateMatchesDeliveredFundamental(t *testing.T) {
