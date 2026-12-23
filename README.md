@@ -2,129 +2,281 @@
 
 [![Go build](https://github.com/murphytalk/urphin/actions/workflows/go.yml/badge.svg)](https://github.com/murphytalk/urphin/actions/workflows/go.yml)
 
-A handcrafted personal finance dashboard with a terminal UI, featuring
+A handcrafted personal finance dashboard TUI for tracking positions across
+multiple watchlists and portfolios. It combines portfolio data from a configured
+backend with Yahoo Finance fundamentals and market data, plus supported live data
+adapters such as Alpaca.
 
-- Fundalmental data and delayed market data from Yahoo Finance 
-- Merged with real time market data from supported market data adapter (Alpaca by default)
-- Multiple watchlists/portfolios
-- Extendable command system
+## Features
 
-<insert a breif intrudction to the actor model and market data mechanis, with link to docs>
+- Multiple watchlists and portfolio summaries
+- Native-currency valuation, VWAP, average cost, profit, and loss
+- Yahoo Finance fundamentals and delayed quotes
+- Live market-data adapters
+- Grammar-driven terminal commands
+- Command name and history autocompletion
+- JSON output for one-shot commands
+- Web dashboard for the portfolio
+- Public and extension builds
+- Customizable terminal themes
 
-## The TUI
+## Screenshots
 
-### Switch between watchlists
+### Watchlists
 
-![Switch Watchlist](screencast/US-JP-Shift.gif)
+Switch between watchlists with `Ctrl+Tab` or `Shift+Tab`.
 
-### Ticker tilter in watchlist
+![Switch watchlist](screencast/US-JP-Shift.gif)
 
-![Swtich filter](screencast/Filter.gif)
+### Filtering
 
-### Sort and summary 
+Filter a watchlist by ticker.
 
-Summary shows the total value , cost and profit, it can switch between two summary modes
+![Switch filter](screencast/Filter.gif)
 
-- Follow visible watchlist
-- All watchlists (total portfolio)
+### Sorting and summary
+
+Press `F2` to cycle through ticker, value, change, and user sorting. Press `F3`
+to switch the summary between the selected watchlist and the entire portfolio.
 
 ![Summary](screencast/Sum.gif)
 
 ### Commands
 
-<insert here: brerif intrudction of the command system , grammar driven dynamic error detection and help message>
+Enter commands in the terminal footer. The parser validates command syntax and
+arguments while text is being edited, reports errors in place, provides command
+and history suggestions, and dispatches valid commands through the command registry.
+Press `Tab` to autocomplete a command name or a matching history entry.
 
 ![TUI command](screencast/cmd-tui.gif)
 
-In command line mode, command outputs json payload, which can be incooperated into other workflow.
+Use `-C` to run a command once and print its JSON result. This output can be
+consumed by scripts and other workflows.
 
-![command](screencast/cmd.gif)
+![Command](screencast/cmd.gif)
+
+## Quick Start
+
+1. Install the build prerequisites.
+2. Create or obtain a configuration file at `~/.urphin/urphin.yaml`.
+3. Generate the public parser and build the binary:
+
+```sh
+make public
+```
+
+4. Start the terminal UI:
+
+```sh
+./build/urphin
+```
+
+Use `-config` to select a different configuration file:
+
+```sh
+./build/urphin -config /path/to/urphin.yaml
+```
+
+## Configuration
+
+Urphin loads configuration from `~/.urphin/urphin.yaml` by default. The file
+must exist. Public builds support the file data backend. An optional private
+extension can add PostgreSQL, Google Sheets, and additional market-data feeds.
+
+For the file backend, set `databackend` to `file` and provide `app.cache`.
+The cache file stores market-data snapshots. See
+[`file-data-backend-sample.yaml`](file-data-backend-sample.yaml) for a sample
+portfolio and watchlist format.
+
+The market-data feed is configured with `app.mkt-data-feed`. The supported public
+values depend on the selected build. Yahoo Finance is available as `yahoo`, and
+Alpaca is available when it is configured and supported.
+
+```yaml
+app:
+  databackend: file
+  cache: /absolute/path/to/cache.json
+  mkt-data-feed: yahoo
+  web-port: 3000
+  fx-pairs:
+    - USDJPY
+  index:
+    - ^GSPC
+
+alpaca:
+  key: YOUR_API_KEY
+  secret: YOUR_API_SECRET
+```
+
+Keep credentials outside source control. Use environment-specific configuration
+files when needed.
+
+## Command Line
+
+List available themes:
+
+```sh
+./build/urphin -list-themes
+```
+
+Import a Base16 theme:
+
+```sh
+./build/urphin -import-theme /path/to/theme.yaml
+```
+
+Select a theme or market-data feed for one run:
+
+```sh
+./build/urphin -theme dark
+./build/urphin -m alpaca
+```
+
+Run a command once and exit:
+
+```sh
+./build/urphin -C 'WATCH'
+./build/urphin -C 'TX B1 AAPL'
+./build/urphin -C 'POS'
+```
+
+Most commands print JSON in one-shot mode. Mutation commands are intended for
+interactive TUI use.
 
 ## Dashboard
 
-Command `G` starts a web based dashboard.
+Press `G` in the TUI to start the web dashboard. Urphin prints the dashboard URL
+in the command result area.
 
-
-![G](screencast/G.gif)
+![Dashboard command](screencast/G.gif)
 
 ![Dashboard](screencast/dashboard.gif)
+
+## Market Data
+
+Yahoo supplies fundamental metadata and fallback price data. Registered live
+feeds take ownership of symbols when they stream usable prices. Yahoo polling
+continues for symbols that are not covered by a live feed.
+
+Providers reconcile subscriptions through a shared service. Provider capacity,
+watchlist priority, quote revisions, stale-update rejection, caching, and
+shutdown behavior are covered in the design documents:
+
+- [Market-data actor model](docs/marketdata-actor-model.md)
+- [UI message flow](docs/ui-msg-flow.md)
+- [Market-data wiring review](docs/marketdata-wiring-review.md)
 
 ## Build
 
 ### Prerequisites
 
-| Tool | Version | Why |
+| Tool | Version | Purpose |
 | --- | --- | --- |
-| Go | see `go.mod` | builds the binary |
-| ANTLR | 4.13.x | generates the command parser |
-| JDK | 11+ | runs ANTLR |
+| Go | See `go.mod` | Build the application |
+| ANTLR | 4.13.x | Generate the command parser |
+| JDK | 11 or newer | Run ANTLR |
+| Node.js and npm | Recent LTS | Build the Tailwind dashboard stylesheet |
 
-Generated parser code is **not** committed (`**/generated/` is gitignored), so a fresh
-checkout cannot compile it until ANTLR has run. Every `make` build target regenerates
-first; a bare `go build` fails on the missing `tui/commands/antlr/generated` package.
-Run `make antlr-public` once, or just use the `make` targets.
+The generated parser code is not committed. A fresh checkout cannot compile
+until ANTLR has generated `tui/commands/antlr/generated`. A bare `go build`
+fails on the missing package. Use a `make` target or run
+`make antlr-public` before building directly.
 
-The Go side needs `github.com/antlr4-go/antlr/v4`, which `go mod` fetches on its own.
-Keep the tool and the runtime on the same ANTLR minor version (tool 4.13.x, runtime
-v4.13.1 in `go.mod`).
+The Go runtime dependency is `github.com/antlr4-go/antlr/v4`. Keep the ANTLR
+tool and Go runtime on the same minor version. The project currently uses
+ANTLR 4.13.x for the tool and v4.13.1 for the runtime.
 
-### Installing ANTLR
+### Install ANTLR
 
-Install it per the official guide: <https://github.com/antlr/antlr4/blob/master/doc/getting-started.md>
-You need an `antlr4` command (4.13.x) on `PATH` and a JDK.
-When `JAVA_HOME/bin/java` exists, generation uses it. Otherwise generation warns and uses `java` from `PATH`.
+Follow the
+[official ANTLR getting-started guide](https://github.com/antlr/antlr4/blob/master/doc/getting-started.md).
+Install `antlr4` 4.13.x on `PATH` and install a JDK.
 
-Parser generation reads the ANTLR grammar AST to create command usage hints for
-the selected build. When `java-config` is unavailable, set `ANTLR_TOOL_CLASSPATH` to a complete
-ANTLR 4.13.x tool classpath, including its dependencies:
+Generation uses `JAVA_HOME/bin/java` when available. Otherwise, it uses `java`
+from `PATH`.
+
+When `java-config` is unavailable, set `ANTLR_TOOL_CLASSPATH` to a complete
+ANTLR 4.13.x tool classpath, including dependencies:
 
 ```sh
 ANTLR_TOOL_CLASSPATH=/path/to/antlr-tool-classpath make public
 ```
 
-Usage entries follow command rules reachable from the grammar's `cmd` dispatch.
-New argument labels need a display-name entry in `tui/commands/extract.go`'s
-`labelKeys`; `make check` verifies that generated labels resolve. The Java renderer
-handles the grammar AST forms currently in use and fails generation on unsupported
-forms; extend it when a grammar adds one.
+Parser generation reads the ANTLR grammar to create command usage hints for
+the selected build. Usage entries follow command rules reachable from the
+`cmd` dispatch rule. Add display-name entries for new argument labels in
+`tui/commands/extract.go`'s `labelKeys`; `make check` verifies that generated
+labels resolve.
 
-To use a different launcher, set `ANTLR` to a single executable — the script quotes it,
-so wrap a multi-word command in a script:
+The Java renderer supports the grammar AST forms currently in use and fails
+generation for unsupported forms. Add support to the renderer before extending
+the grammar with a new form.
+
+To use a custom launcher, set `ANTLR` to one executable. If the launcher
+requires multiple arguments, put it in a script:
 
 ```sh
 ANTLR=/opt/antlr/bin/antlr4 make public
 ```
 
-### Targets
+### Make Targets
 
 ```sh
-make              # check + build (default)
-make public       # regenerate the parser, build build/urphin
-make check        # gofmt check, go test, go vet
-make antlr-public # regenerate the parser only
+make              # Run checks and build the public binary
+make public       # Generate the parser and build build/urphin
+make check        # Run formatting checks, tests, and vet
+make test         # Run public tests and extension tests when available
+make antlr-public # Generate the public parser only
+make extension    # Build the extension binary
 ```
 
-`go vet` and `gofmt` skip `*/generated/*`: ANTLR output trips `unreachable code`
-warnings and is not meant to be edited or reformatted.
+`gofmt` and `go vet` skip `*/generated/*`. ANTLR-generated files can trigger
+unreachable-code warnings and are not intended for manual editing or formatting.
 
 ## Extension
 
-See [theme configuration and import](./docs/themes.md) for color roles, theme
-selection, ANSI support and Base16 importing.
+The optional `extension/` submodule adds private commands and data backends.
+Public checkouts do not require it and build the public binary. A checkout with
+access to the submodule can build the extension binary:
 
-The optional `extension/` submodule adds commands and data backends. It lives in a
-separate private repository, so public checkouts build the public version. With access to
-the submodule, build the extension version using `make extension`.
+```sh
+make extension
+```
 
-Commands implement the shared `Command` interface and are added through `Register`; the
-extension build calls this from its build-tagged registration hook. Extended data
-backends use a similar build-tagged hook to delegate connections to the extension package.
-See [the command registry](./tui/commands/registry/registry.go),
-[command registration](./tui/commands/reg_extension.go), and
-[data backend hook](./data/data_extension.go).
+Commands implement the shared `Command` interface and register through a
+build-tagged hook. Extension data backends use a similar build-tagged hook.
+
+See:
+
+- [Command registry](tui/commands/registry/registry.go)
+- [Public command registration](tui/commands/reg.go)
+- [Extension command registration](tui/commands/reg_extension.go)
+- [Public data backend](data/data_no_extension.go)
+- [Extension data backend](data/data_extension.go)
+- [Theme configuration and import](docs/themes.md)
+
+## Development
+
+Run the public and extension builds after changing shared code or command
+registration:
+
+```sh
+make public
+make extension
+```
+
+Run the standard checks before submitting changes:
+
+```sh
+make check
+```
 
 ## Credits
 
-- [ticker](https://github.com/achannarasappa/ticker)
-  - Watch list layout and display is inspired by ticker, but the color theme is completedly rewritten and much more sophisticated, see [themes doc](docs/themes.md) for details.
-  - The raw Yahoo Finance API access implementation is kept, but its price monitor mechanism is completed replaced by a market feed system, see [how market data is wired to UI](docs/ui-msg-flow.md) for details.
+- [Ticker](https://github.com/achannarasappa/ticker)
+  - Urphin's watchlist layout and display draw inspiration from Ticker.
+  - The terminal color theme is separately implemented and supports configurable
+    themes. See [Themes](docs/themes.md).
+  - Yahoo Finance API access is retained, while the original price-monitor
+    mechanism has been replaced by the market-data feed system. See
+    [UI message flow](docs/ui-msg-flow.md).
