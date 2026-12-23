@@ -2,7 +2,14 @@
 
 [![Go build](https://github.com/murphytalk/urphin/actions/workflows/go.yml/badge.svg)](https://github.com/murphytalk/urphin/actions/workflows/go.yml)
 
-A handcrafted personal finance dashboard with a terminal UI.
+A handcrafted personal finance dashboard with a terminal UI, featuring
+
+- Fundalmental data and delayed market data from Yahoo Finance 
+- Merged with real time market data from supported market data adapter (Alpaca by default)
+- Multiple watchlists/portfolios
+- Extendable command system
+
+<insert a breif intrudction to the actor model and market data mechanis, with link to docs>
 
 ## The TUI
 
@@ -22,6 +29,25 @@ Summary shows the total value , cost and profit, it can switch between two summa
 - All watchlists (total portfolio)
 
 ![Summary](screencast/Sum.gif)
+
+### Commands
+
+<insert here: brerif intrudction of the command system , grammar driven dynamic error detection and help message>
+
+![TUI command](screencast/cmd-tui.gif)
+
+In command line mode, command outputs json payload, which can be incooperated into other workflow.
+
+![command](screencast/cmd.gif)
+
+## Dashboard
+
+Command `G` starts a web based dashboard.
+
+
+![G](screencast/G.gif)
+
+![Dashboard](screencast/dashboard.gif)
 
 ## Build
 
