@@ -1241,3 +1241,143 @@ func TestAssetQuotesEqualTreatsNaNAsEqual(t *testing.T) {
 		t.Fatal("different Name reported equal")
 	}
 }
+
+type mktxFakeInteractive struct {
+	keys    []string
+	nonKeys []string
+	view    string
+}
+
+var currentInteractive *mktxFakeInteractive
+
+type mktxProbeMsg struct{}
+
+func (f *mktxFakeInteractive) Init() tea.Cmd { return nil }
+
+func (f *mktxFakeInteractive) Update(msg tea.Msg) (registry.InteractiveModel, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		f.keys = append(f.keys, msg.Keystroke())
+		switch msg.Keystroke() {
+		case "esc":
+			return f, func() tea.Msg { return registry.InteractiveCloseMsg{} }
+		case "home":
+			return f, func() tea.Msg { return registry.InteractiveCloseMsg{} }
+		}
+	case tea.WindowSizeMsg:
+	default:
+		f.nonKeys = append(f.nonKeys, fmt.Sprintf("%T", msg))
+	}
+	return f, nil
+}
+
+func (f *mktxFakeInteractive) View() string { return f.view }
+
+func (f *mktxFakeInteractive) SetSize(width, height int) {}
+
+func TestInteractiveCommandFocusRoutingAndClose(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "main", Tickers: []string{"AAPL"}}},
+		map[string]databackend.Position{"AAPL": {Sym: "AAPL", Shares: 10}})
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+
+	fake := &mktxFakeInteractive{view: "MARK BODY"}
+	currentInteractive = fake
+	uiTestUpdate(t, m, commandResultMsg{name: "MKTX", interactive: fake})
+
+	// command input must be blurred while interactive, and the body rendered.
+	if m.commandInput.Focused() {
+		t.Fatal("command input still focused during interactive mode")
+	}
+	if !m.result.Interactive() || !strings.Contains(ansi.Strip(m.result.View()), "MARK BODY") {
+		t.Fatalf("interactive body missing: %q", m.result.View())
+	}
+
+	// keys reach the interactive model, not the command input or watchlist.
+	uiTestUpdate(t, m, tea.KeyPressMsg{Code: tea.KeySpace})
+	uiTestUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	if len(fake.keys) != 2 || fake.keys[0] != "space" || fake.keys[1] != "down" {
+		t.Fatalf("keys not forwarded: %v", fake.keys)
+	}
+	if m.commandInput.Value() != "" {
+		t.Fatalf("keys leaked into command input: %q", m.commandInput.Value())
+	}
+
+	// unhandled non-key messages are forwarded to the interactive model too.
+	uiTestUpdate(t, m, mktxProbeMsg{})
+	if len(fake.nonKeys) != 1 {
+		t.Fatalf("non-key msg not forwarded to interactive model: %v", fake.nonKeys)
+	}
+
+	// Esc closes: the model emits InteractiveCloseMsg, which restores focus.
+	if escCmd := uiTestUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}); escCmd != nil {
+		uiTestUpdate(t, m, escCmd())
+	}
+	if !m.commandInput.Focused() {
+		t.Fatal("command input not refocused after close")
+	}
+	if m.result.Interactive() {
+		t.Fatal("cmdview still interactive after close")
+	}
+}
+
+func TestInteractiveCommandAlertAndQuitKeys(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "main", Tickers: []string{"AAPL"}}},
+		map[string]databackend.Position{"AAPL": {Sym: "AAPL", Shares: 10}})
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+
+	fake := &mktxFakeInteractive{view: "MARK BODY"}
+	currentInteractive = fake
+	uiTestUpdate(t, m, commandResultMsg{name: "MKTX", interactive: fake})
+
+	// An active info alert must not swallow Esc while a command is interactive:
+	// raise an alert via InteractiveAlertMsg, then press Esc.
+	if alertCmd := uiTestUpdate(t, m, registry.InteractiveAlertMsg{IsError: false, Text: "Updated 2 trade(s)"}); alertCmd != nil {
+		uiTestUpdate(t, m, alertCmd())
+	}
+	if !m.alert.HasActiveAlert() {
+		t.Fatal("InteractiveAlertMsg did not raise an alert")
+	}
+	if escCmd := uiTestUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}); escCmd != nil {
+		uiTestUpdate(t, m, escCmd())
+	}
+	if !m.commandInput.Focused() || m.result.Interactive() {
+		t.Fatal("alert swallowed Esc during interactive mode")
+	}
+
+	// quit keys still quit from interactive mode.
+	currentInteractive = &mktxFakeInteractive{view: "BODY"}
+	uiTestUpdate(t, m, commandResultMsg{name: "MKTX", interactive: currentInteractive})
+	uiTestUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyF10})
+}
+
+func TestEscClosesStaticCommandResult(t *testing.T) {
+	m := uiTestModel(t, []databackend.Watchlist{{Name: "main", Tickers: []string{"AAPL"}}},
+		map[string]databackend.Position{"AAPL": {Sym: "AAPL", Shares: 10}})
+	uiTestUpdate(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+
+	// Static result, e.g. MKTX with zero trades: command input stays focused.
+	uiTestUpdate(t, m, commandResultMsg{name: "MKTX", content: "No trades found for AAPL in the last 7 day(s)."})
+	if !m.result.Active() || m.result.Interactive() || !m.commandInput.Focused() {
+		t.Fatalf("static result state: active=%t interactive=%t focused=%t",
+			m.result.Active(), m.result.Interactive(), m.commandInput.Focused())
+	}
+
+	// Typing then Esc keeps the result and only resets the input.
+	uiTestUpdate(t, m, tea.KeyPressMsg(tea.Key{Code: 't', Text: "t"}))
+	if m.commandInput.Value() == "" {
+		t.Fatalf("letter did not reach input: %q", m.commandInput.Value())
+	}
+	uiTestUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if !m.result.Active() || m.commandInput.Value() != "" {
+		t.Fatalf("esc while typing: active=%t value=%q", m.result.Active(), m.commandInput.Value())
+	}
+
+	// Esc with empty input closes the result and keeps the input focused.
+	uiTestUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.result.Active() || m.result.Interactive() {
+		t.Fatal("esc did not close static result")
+	}
+	if !m.commandInput.Focused() {
+		t.Fatal("command input not focused after closing result")
+	}
+}

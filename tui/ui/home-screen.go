@@ -110,14 +110,15 @@ func (inv *commandInvocation) nextRunContext() context.Context {
 type portfolioChangedMsg struct{}
 
 type commandResultMsg struct {
-	id        uint64
-	line      string
-	name      string
-	content   string
-	tableName string
-	table     *table.Model
-	err       error
-	refresh   bool
+	id          uint64
+	line        string
+	name        string
+	content     string
+	tableName   string
+	table       *table.Model
+	err         error
+	refresh     bool
+	interactive registry.InteractiveModel
 }
 
 type marketUpdateMsg struct{ id uint64 }
@@ -365,7 +366,9 @@ func (m *Model) applySnapshot(next portfolio.Snapshot) tea.Cmd {
 
 // Update consumes terminal events and portfolio notifications.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyPressMsg); ok && key.Keystroke() == "esc" && !m.jumpOpen && m.alert.HasActiveAlert() {
+	// While an interactive command model is open, its own Esc handling wins over
+	// letting a lingering bubbleup toast swallow the key.
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.Keystroke() == "esc" && !m.jumpOpen && !m.result.Interactive() && m.alert.HasActiveAlert() {
 		updated, cmd := m.alert.Update(msg)
 		m.alert = updated.(bubbleup.AlertModel)
 		return m, cmd
@@ -376,6 +379,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, alertCmd
 	}
 	var resultAlertCmd tea.Cmd
+	var initCmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.BackgroundColorMsg:
 		m.terminalDark = msg.IsDark()
@@ -399,6 +403,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.jumpOpen {
 			return m, nil
 		}
+		if m.result.Interactive() {
+			// Interactive command owns the keyboard; keep the input blurred.
+			return m, nil
+		}
 		if m.commandVisible() && !m.commandInput.Focused() {
 			return m, m.commandInput.Focus()
 		}
@@ -409,7 +417,45 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, changed := m.portfolio.Observe()
 		m.changed = changed
 		return m, tea.Batch(m.applySnapshot(next), m.waitForPortfolio())
+	case registry.InteractiveCloseMsg:
+		m.cancelCommandInvocation()
+		m.result.Clear()
+		m.resize()
+		if m.commandVisible() {
+			m.commandInput.Focus()
+		}
+		return m, nil
+	case registry.InteractiveAlertMsg:
+		if msg.IsError {
+			resultAlertCmd = m.alert.NewAlertCmd(bubbleup.ErrorKey, cleanAlertText(msg.Text))
+		} else {
+			resultAlertCmd = m.alert.NewAlertCmd(bubbleup.InfoKey, cleanAlertText(msg.Text))
+		}
+		return m, resultAlertCmd
 	case commandResultMsg:
+		if msg.interactive != nil {
+			// Mount interactive model: blur command input, resize, and return init cmd
+			var newModel tea.Cmd
+			m.result, newModel = m.result.Update(cmdview.SetResultMsg{
+				Header:         commandResultHeader(msg.name),
+				Content:        msg.content,
+				Table:          msg.table,
+				TableHeader:    msg.tableName,
+				TableAlignment: "",
+				Interactive:    msg.interactive,
+			})
+			initCmd = newModel
+			m.commandInput.Blur()
+			m.resize()
+			if msg.name != "" && (msg.content != "" || msg.table != nil) {
+				kind, message := bubbleup.InfoKey, cleanAlertText(msg.name+" ready")
+				if ansi.StringWidth(message) > 160 {
+					message = ansi.Truncate(message, 157, "...")
+				}
+				resultAlertCmd = m.alert.NewAlertCmd(kind, message)
+			}
+			return m, tea.Batch(initCmd, resultAlertCmd, waitForMarketUpdate(m.commandInvocation))
+		}
 		if msg.id != 0 && (m.commandInvocation == nil || msg.id != m.commandInvocation.id) {
 			if msg.id == m.commandWorkerID {
 				m.commandRunning = false
@@ -530,6 +576,27 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.filterOpen {
 			return m.updateFilter(msg)
 		}
+		if m.result.Interactive() {
+			switch msg.Keystroke() {
+			case "f10", "ctrl+c", "ctrl+d":
+				m.cancelCommandInvocation()
+				slog.Debug("UI quit key received", "key", msg.Keystroke())
+				return m, tea.Quit
+			case "home":
+				m.cancelCommandInvocation()
+				m.result.Clear()
+				m.viewport.GotoTop()
+				m.resize()
+				if m.commandVisible() {
+					return m, m.commandInput.Focus()
+				}
+				return m, nil
+			default:
+				var cmd tea.Cmd
+				m.result, cmd = m.result.Update(msg)
+				return m, cmd
+			}
+		}
 		if msg.Keystroke() == "home" && (m.result.Active() || m.commandInvocation != nil) {
 			m.cancelCommandInvocation()
 			m.result.Clear()
@@ -639,6 +706,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.resize()
 			return m, tea.Batch(cmd, executeCommand(inv, inv.nextRunContext(), false, m.app))
 		case "esc":
+			// A static command result (e.g. MKTX with no trades) is dismissed by
+			// Esc once the input is empty; while typing, Esc still just resets the
+			// input. Interactive results are routed to the model above.
+			if m.result.Active() && !m.result.Interactive() && strings.TrimSpace(m.commandInput.Value()) == "" {
+				m.result.Clear()
+				m.viewport.GotoTop()
+				m.resize()
+				if m.commandVisible() {
+					return m, m.commandInput.Focus()
+				}
+				return m, nil
+			}
 			m.resetCommandHistoryNavigation()
 			m.commandInput.Reset()
 			m.commandInput.Err = nil
@@ -748,6 +827,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshFilterSuggestions()
 		return m, tea.Batch(cmd, resultAlertCmd)
 	}
+	if _, isKey := msg.(tea.KeyPressMsg); !isKey && m.result.Interactive() {
+		// Interactive commands own their async messages (huh internals, DB reloads);
+		// never feed them to the command input.
+		var cmd tea.Cmd
+		m.result, cmd = m.result.Update(msg)
+		return m, tea.Batch(cmd, resultAlertCmd)
+	}
 	if _, isKey := msg.(tea.KeyPressMsg); !isKey && m.commandVisible() {
 		m.resetCommandHistoryNavigation()
 		oldDiagnostic := m.commandDiagnosticRows()
@@ -817,7 +903,7 @@ func executeCommand(inv *commandInvocation, runCtx context.Context, refresh bool
 				}
 			}
 		}
-		return commandResultMsg{id: inv.id, line: inv.line, name: inv.name, content: result.Content, tableName: result.FollowupName, table: result.Table, err: err, refresh: refresh}
+		return commandResultMsg{id: inv.id, line: inv.line, name: inv.name, content: result.Content, tableName: result.FollowupName, table: result.Table, err: err, refresh: refresh, interactive: result.Interactive}
 	}
 }
 
@@ -1311,7 +1397,7 @@ func centeredSpinner(label string, width, height int) string {
 }
 
 func (m *Model) setCommandCursor(view *tea.View) {
-	if !m.commandVisible() || m.commandInput.VirtualCursor() {
+	if !m.commandVisible() || m.result.Interactive() || m.commandInput.VirtualCursor() {
 		return
 	}
 	cursor := m.commandInput.Cursor()
@@ -1338,7 +1424,9 @@ func (m *Model) footer() string {
 		parts = append(parts, "F4 Filter")
 	}
 	parts = append(parts, "↑↓/Pg Scr", "Ctrl+Home/End Top/Bot")
-	if m.result.Active() {
+	if m.result.Interactive() {
+		parts = []string{"F10/^C/^D Exit", "Home Watchlist", "Esc Back/Close"}
+	} else if m.result.Active() {
 		parts = []string{"F10/^C/^D Exit", "Home Watchlist", "↑↓/Pg Scr", "Ctrl+Home/End Top/Bot"}
 	}
 	budget := m.width

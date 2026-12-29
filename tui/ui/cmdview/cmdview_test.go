@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/evertras/bubble-table/table"
 	"github.com/murphytalk/urphin/internal/theme"
+	"github.com/murphytalk/urphin/tui/commands/registry"
 )
 
 func TestResultViewOwnsLayoutAndScrolling(t *testing.T) {
@@ -177,3 +178,65 @@ func TestTableResultAlignment(t *testing.T) {
 		})
 	}
 }
+
+type fakeInteractiveModel struct {
+	initCalls, sizeCalls, updateCalls int
+	lastMsg                           tea.Msg
+	view                              string
+}
+
+func (f *fakeInteractiveModel) Init() tea.Cmd { f.initCalls++; return nil }
+
+func (f *fakeInteractiveModel) Update(msg tea.Msg) (registry.InteractiveModel, tea.Cmd) {
+	f.updateCalls++
+	f.lastMsg = msg
+	return f, nil
+}
+
+func (f *fakeInteractiveModel) View() string { return f.view }
+
+func (f *fakeInteractiveModel) SetSize(width, height int) { f.sizeCalls++ }
+
+func TestInteractiveModelMountingAndRouting(t *testing.T) {
+	m := NewModel(theme.Styles{TextBold: func(s string) string { return s }})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	fake := &fakeInteractiveModel{view: "interactive body"}
+	m.Update(SetResultMsg{Header: "MKTX", Interactive: fake})
+
+	if !m.Interactive() || !m.Active() {
+		t.Fatalf("interactive = %v active = %v, want mounted and active", m.Interactive(), m.Active())
+	}
+	if fake.initCalls != 1 || fake.sizeCalls != 1 {
+		t.Fatalf("init=%d size=%d, want 1/1", fake.initCalls, fake.sizeCalls)
+	}
+
+	// key and non-key messages both delegate to the interactive model.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if fake.updateCalls != 1 {
+		t.Fatalf("key not forwarded, updates=%d", fake.updateCalls)
+	}
+	m.Update(mktxTestTickMsg{})
+	if fake.updateCalls != 2 {
+		t.Fatalf("non-key msg not forwarded, updates=%d", fake.updateCalls)
+	}
+
+	// window resize reaches SetSize again.
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	if fake.sizeCalls != 2 {
+		t.Fatalf("resize not forwarded, size=%d", fake.sizeCalls)
+	}
+
+	// view renders header plus interactive body.
+	view := ansi.Strip(m.View())
+	if !strings.Contains(view, "MKTX") || !strings.Contains(view, "interactive body") {
+		t.Fatalf("view = %q", view)
+	}
+
+	// Clear unmounts.
+	m.Clear()
+	if m.Interactive() || m.View() != "" {
+		t.Fatalf("clear left interactive mounted: %v %q", m.Interactive(), m.View())
+	}
+}
+
+type mktxTestTickMsg struct{}

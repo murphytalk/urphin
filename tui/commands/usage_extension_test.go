@@ -14,6 +14,7 @@ func TestExtensionUsage(t *testing.T) {
 		"OPTPOS": "OPTPOS [O <open_date1> [O <open_date2>] | E <exp_date1> [E <exp_date2>] | <cp> | <broker> | <ticker>]...",
 		"ELW":    "ELW [<is_closed>]",
 		"LEAP":   "LEAP [<date> [<edate>]]",
+		"MKTX":   "MKTX <ticker> [<days>]",
 		"RATIO":  "RATIO",
 		"TX":     "TX [<broker> [<ticker>] | <ccy> | <ticker>]",
 	} {
