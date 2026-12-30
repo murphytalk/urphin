@@ -294,3 +294,26 @@ func TestWatchlistFiltersRoundTripAndLegacyDefaults(t *testing.T) {
 		t.Fatalf("legacy WatchlistFilters = %#v, want nil (filter off)", got.WatchlistFilters)
 	}
 }
+
+// TestLoadConfigRejectsInvalidTxMarkers keeps a malformed app.txmk from failing
+// later at the first MKTX run.
+func TestLoadConfigRejectsInvalidTxMarkers(t *testing.T) {
+	path := writeCfg(t, `app:
+  txmk:
+    - prop-name: strategy
+      prop-type: list
+`)
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "requires prop-values") {
+		t.Fatalf("LoadConfig err = %v, want txmk validation error", err)
+	}
+
+	path = writeCfg(t, `app:
+  txmk:
+    - prop-name: daily_buy
+      prop-type: bool
+`)
+	cfg, err := LoadConfig(path)
+	if err != nil || len(cfg.App.TxMarkers) != 1 {
+		t.Fatalf("LoadConfig = %+v, err = %v, want one marker", cfg, err)
+	}
+}

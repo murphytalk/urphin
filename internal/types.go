@@ -1,6 +1,7 @@
 package types
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -35,6 +36,56 @@ type GoogleCfg struct {
 	ServiceAccountFile string `yaml:"service-account-file"`
 }
 
+type TxMarker struct {
+	PropName   string   `yaml:"prop-name"`
+	PropType   string   `yaml:"prop-type"`
+	PropValues []string `yaml:"prop-values"`
+}
+
+// Supported app.txmk prop-type values.
+const (
+	TxMarkerTypeBool = "bool"
+	TxMarkerTypeList = "list"
+)
+
+// ValidateTxMarkers rejects malformed app.txmk entries so a bad config fails at
+// startup instead of at the first MKTX run.
+func (a AppCfg) ValidateTxMarkers() error {
+	names := make(map[string]bool, len(a.TxMarkers))
+	for i, marker := range a.TxMarkers {
+		if marker.PropName == "" {
+			return fmt.Errorf("app.txmk[%d]: prop-name is required", i)
+		}
+		if names[marker.PropName] {
+			return fmt.Errorf("app.txmk[%d]: duplicate prop-name %q", i, marker.PropName)
+		}
+		names[marker.PropName] = true
+		switch marker.PropType {
+		case TxMarkerTypeBool:
+			if len(marker.PropValues) > 0 {
+				return fmt.Errorf("app.txmk[%d] %q: prop-type %q takes no prop-values", i, marker.PropName, marker.PropType)
+			}
+		case TxMarkerTypeList:
+			if len(marker.PropValues) == 0 {
+				return fmt.Errorf("app.txmk[%d] %q: prop-type %q requires prop-values", i, marker.PropName, marker.PropType)
+			}
+			values := make(map[string]bool, len(marker.PropValues))
+			for _, value := range marker.PropValues {
+				if value == "" {
+					return fmt.Errorf("app.txmk[%d] %q: prop-values must not be empty", i, marker.PropName)
+				}
+				if values[value] {
+					return fmt.Errorf("app.txmk[%d] %q: duplicate prop-value %q", i, marker.PropName, value)
+				}
+				values[value] = true
+			}
+		default:
+			return fmt.Errorf("app.txmk[%d] %q: unknown prop-type %q", i, marker.PropName, marker.PropType)
+		}
+	}
+	return nil
+}
+
 type AppCfg struct {
 	// LogSize is the rotation threshold in megabytes; 0 (or absent) means
 	// logging.DefaultMaxSize.
@@ -58,6 +109,7 @@ type AppCfg struct {
 	MarketMoveCurve           string      `yaml:"market-move-curve"`
 	WebPort                   int         `yaml:"web-port"`
 	//EXT_APP_CFG1
+	TxMarkers                 []TxMarker  `yaml:"txmk"`
 }
 
 type Settings struct {

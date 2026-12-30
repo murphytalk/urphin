@@ -57,6 +57,9 @@ func LoadConfig(path string) (*c.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := cfg.App.ValidateTxMarkers(); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
 	if google := cfg.App.Google; google != nil && google.ServiceAccountFile != "" {
 		resolved, err := resolveConfigPath(path, google.ServiceAccountFile)
 		if err != nil {
